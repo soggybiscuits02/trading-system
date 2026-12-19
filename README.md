@@ -1,211 +1,255 @@
-# MoonBot Layer 1 — Research Engine
+# Trading System
 
-Research → Backtest → Implement, following Moon Dev's RBI architecture.
+**An open-source research-to-production platform for systematic trading research.**
 
-Layer 1 takes research evidence and turns it into **falsifiable hypotheses**, then
-queues them for a Layer 2 backtest engine. It does not execute trades, does not
-connect to an exchange, and does not decide what to trade.
+The project is being built toward a continuously operating, AI-assisted quantitative research and portfolio-management system. Its purpose is not to have an LLM invent trades or to maximize a backtest metric. It is to help researchers formulate testable ideas, evaluate them with reproducible experiments, retain failed research, and move evidence through explicit, reviewable gates.
 
-> **Don't ask AI what to trade. Ask AI what is worth testing.**
+> **The system should be able to conclude that no demonstrable edge exists.**
 
-## The boundary
+## Project status
 
+This repository is an active research-engineering project, not a production trading system.
+
+| Area | Current state |
+|---|---|
+| **Layer 1: research intake and hypothesis formation** | Implemented research pipeline: source ingestion, evidence and mechanism extraction, hypothesis generation, formalization, critique, integrity checks, and experiment queueing. |
+| **Layer 2: experiment records and evaluation** | Partial implementation: queue/run persistence, typed result records, an engine adapter contract, a plumbing-only stub, and deterministic analyst logic. |
+| **Real backtesting and market data** | Not included. No production market-data adapter or real backtest engine is implemented here. |
+| **Autonomous lifecycle, paper trading, and portfolio management** | Product direction; not yet implemented as an end-to-end system. |
+| **Live trading** | Out of scope for the current repository. No exchange execution or live-capital deployment is provided. |
+
+A `completed` database row or a stub result is not evidence that a strategy works. No strategy should be promoted based only on a backtest result, and this project must not be used to make financial decisions.
+
+## The vision
+
+The target is a persistent, human-governed research loop:
+
+```text
+Research inputs
+      │
+      ▼
+Evidence ledger → mechanisms → falsifiable hypotheses → formal strategy contracts
+      │                                                            │
+      └──────────── persistent research knowledge                    ▼
+                                                data and feature validation
+                                                               │
+                                                               ▼
+                                backtest → statistical validation → robustness
+                                                               │
+                                                               ▼
+                                      execution simulation → prospective paper run
+                                                               │
+                                                               ▼
+                          portfolio compatibility → risk/readiness review
+                                                               │
+                                            human-authorized simulated promotion
+                                                               │
+                                                               ▼
+                                   monitoring → revalidation / suspension / retirement
+                                                               │
+                                                               └────── feedback to research
 ```
-        SOURCES                MECHANISMS              HYPOTHESES
-   transcripts, papers   →   economic causes   →   falsifiable claims
-   repos, articles, notes   not trade signals      not strategies
-                                                          ↓
-                                            ┌──────────────────────────┐
-                                            │   Research Critic (hostile)│
-                                            │   plausible? measurable?  │
-                                            │   falsifiable? distinct?  │
-                                            │   leakage? prior failure? │
-                                            └────────────┬─────────────┘
-                                              FAIL ─────┴───── PASS
-                                          ↓                       ↓
-                                   failures table      formal rule spec
-                                  (negative knowledge)          ↓
-                                                 ┌──────────────────────┐
-                                                 │ Integrity Checker    │
-                                                 │ protocol complete?   │
-                                                 └──────────┬───────────┘
-                                                            ↓
-                                                  EXPERIMENT QUEUE
-                                                            ║
-   ══════════════════════════════════════════════════════════════════ LAYER 2
-                                                            ║
-                                                   BACKTEST ENGINE
-```
 
-Nothing downstream of that line is required to generate an idea. Layer 1 never
-sees a price, never touches an exchange API, and has no order concept.
+LLMs may propose hypotheses, plan experiments, call allow-listed tools, and summarize findings. Deterministic services own data and experiment execution, validation criteria, lifecycle transitions, risk checks, and audit records. An agent must never be able to change trusted engine code, bypass a gate, or authorize deployment of its own proposal.
 
-## Two architectural positions
+### Fourteen-layer research-to-execution plan
 
-**1. Layer 1 has no profitability target.** Moon Dev's implementation optimizes
-toward a return target (`TARGET_RETURN = 50`, `SAVE_IF_OVER_RETURN = 1%`). We
-reject that deliberately. A research layer that can see a return target becomes a
-backtest-gaming machine — it generates hypotheses designed to flatter a metric
-rather than to be true. `RuleSpec` sets `extra="forbid"`, so `expected_return` is
-structurally *unrepresentable*, not merely discouraged.
+The target framework is decomposed into explicit layers so each capability has a contract, owner, evidence output, and exit gate. **Only L1 and parts of L2/L14 exist today; L5 has persistence/adapter foundations, not a real engine.**
 
-**2. AI-generated ≠ research-worthy.** The Research Critic's default posture is
-adversarial. It forces a measurable verdict and applies a deterministic floor: a
-hypothesis scoring 0 on measurability or future-leakage is failed regardless of
-what the model claimed.
+| Layer | Capability | Status |
+|---|---|---|
+| **L1** | Continuous intelligence, evidence, mechanisms, hypothesis generation | Implemented foundation |
+| **L2** | Machine-readable strategy specification and lifecycle | Partial; formalization exists, full contract/lifecycle planned |
+| **L3** | Point-in-time data acquisition, snapshots, quality and lineage | Planned |
+| **L4** | Versioned leakage-safe feature engineering | Planned |
+| **L5** | Event-driven backtesting and accounting | Partial persistence/interface only; engine absent |
+| **L6** | Statistical validation, selection-bias controls and confirmation | Planned |
+| **L7** | Robustness and stress testing | Planned |
+| **L8** | Order/execution simulation and fill realism | Planned |
+| **L9** | Prospective strategy-specific dry run / paper lifecycle | Planned |
+| **L10** | Portfolio compatibility, deterministic risk and allocation proposal | Planned |
+| **L11** | Production execution infrastructure | Separate future authorization domain; not in current scope |
+| **L12** | Edge-decay monitoring, revalidation and governance | Planned |
+| **L13** | LLM agent orchestration, tools, budgets and approvals | Partial provider calls in L1; runtime planned |
+| **L14** | Experiment registry, immutable lineage and reproducibility | Partial persistence foundations; full registry planned |
 
-## Quick start
+Promotion is controlled by independent gates: **G1** research validity, **G2** data validity, **G3** backtest validity, **G4** statistical validity, **G5** robustness, **G6** execution validity, **G7** forward validation, and **G8** operational readiness. Passing one does not imply passing the next. Rejected and inconclusive work remains in the registry as negative knowledge.
+
+The [HLD](docs/HLD.md) defines trust boundaries; the [layer plan](docs/LAYER_PLAN.md) walks all 14 layers and the complete end-to-end operating loop; the [LLD](docs/LLD.md) specifies contracts, state transitions, failure behavior, and implementation-level acceptance tests.
+
+## Design principles
+
+- **Propose, do not self-authorize.** The LLM is an assistant, not the validation authority.
+- **No return targets in idea generation.** Layer 1 does not optimize toward returns or Sharpe; that invites backtest gaming.
+- **Evidence is not truth.** Preserve source claims, model inference, and empirical results as distinct kinds of knowledge.
+- **No silent experiment edits.** Pin the rule, data, code, features, costs, assumptions, parameters, and random seeds for every run.
+- **Keep every attempt.** Failed, invalid, inconclusive, and superseded experiments remain queryable.
+- **Separate measurement from interpretation.** Engines produce typed measurements; deterministic validators and analysts evaluate them.
+- **Fail closed.** Missing data, incomplete protocols, unresolved lineage, invalid identity, or failed controls must block promotion.
+- **No implicit live authority.** Simulation and paper validation precede any future production-execution capability; live deployment is not part of this repository today.
+
+## Reference components under evaluation
+
+These projects are candidates and design references, **not current dependencies or an endorsement of their results**. The architecture docs describe where each could fit and what must be verified before adoption.
+
+| Project | Potential role | Important constraint |
+|---|---|---|
+| [Microsoft Qlib](https://github.com/microsoft/qlib) + [RD-Agent](https://github.com/microsoft/RD-Agent) | Research workflows, factor/model experimentation, experiment artifacts | Not our gate authority or end-to-end fund lifecycle. Every search trial must enter our registry; rolling training is not edge-decay validation. |
+| [Man Group ArcticDB](https://github.com/man-group/ArcticDB) | Candidate versioned time-series storage | Current upstream license is BSL 1.1; production terms and exact as-of semantics require review before adoption. |
+| [Two Sigma Flint](https://github.com/twosigma/flint) | Candidate/reference for distributed temporal joins and time-series operations | Upstream README specifies Spark 2.3/2.4; compatibility and support for our timestamp/availability semantics require a spike. |
+| [Jane Street Incremental](https://github.com/janestreet/incremental) | Optional incremental dependency-graph computation | OCaml library, not a feed handler, drift detector, or portfolio manager. Adopt only if measured needs justify a polyglot component. |
+| [Goldman Sachs GS Quant](https://github.com/goldmansachs/gs-quant) | Candidate finance/risk analytics toolkit | Some API workflows require Goldman Sachs client access; verify service eligibility, terms, and data boundaries. |
+
+No component in this list supplies the entire validation lifecycle, credible order-book execution simulation, prospective paper qualification, or our independent promotion authority. We will integrate through narrow adapters and keep the system's registry, policies, lifecycle, and audit trail authoritative.
+
+## What is implemented today
+
+### Layer 1 research pipeline
+
+Layer 1 converts research material into structured hypotheses and an experiment queue. Its current components include:
+
+- Source ingestion with content identity and provenance.
+- Typed evidence and extracted research mechanisms.
+- Hypothesis generation and machine-readable rule formalization.
+- Adversarial critique and deterministic research-integrity checks.
+- Negative-knowledge records and an experiment queue at the Layer 1 / Layer 2 boundary.
+- Configurable LLM providers, including deterministic mode for reproducible plumbing tests.
+
+Layer 1 does not consume market prices, submit orders, or decide what to trade.
+
+### Partial Layer 2 foundation
+
+Layer 2 currently provides persistence and interface foundations: experiment/run records, typed metrics, an adapter contract, a stub that explicitly generates fabricated values for plumbing tests only, an analyst path, and an experiment trace. It does **not** provide the actual backtest engine, a validated dataset catalog, or operational paper trading. The adapter seam is not evidence that an engine is integrated.
+
+See [Layer 2 contract](docs/LAYER2.md) for the existing data and handoff contract. See [HLD](docs/HLD.md) and [LLD](docs/LLD.md) for the intended end state and proposed component behavior; planned features are labeled as planned rather than presented as existing functionality.
+
+## Getting started
+
+### Requirements
+
+- Python 3.11 or later
+- PostgreSQL 16 or compatible
+- A supported LLM provider and its credentials for non-deterministic research runs (optional for deterministic examples)
+
+### Install
 
 ```bash
 python -m venv .venv
-.venv/Scripts/pip install -e ".[dev]"      # Windows
-cp .env.example .env                       # add your OpenRouter key
 
-docker run -d --name moonbot-l1 \
-  -e POSTGRES_USER=moonbot -e POSTGRES_PASSWORD=moonbot \
-  -e POSTGRES_DB=moonbot -p 5433:5432 postgres:16-alpine
+# Linux / macOS
+source .venv/bin/activate
 
-.venv/Scripts/python -m uvicorn layer1.api:app --port 8000
+# Windows PowerShell
+# .venv\Scripts\Activate.ps1
+
+python -m pip install -e ".[dev]"
+cp .env.example .env
 ```
 
-The schema applies itself on startup and is idempotent.
+Set `L1_DATABASE_URL` and the provider settings in `.env`. Keep `.env` and all credentials out of version control. The example configuration defaults to the local PostgreSQL DSN documented in `.env.example`.
 
-### Choosing a model
-
-Research models run **hosted via OpenRouter** by default. The pipeline makes
-many sequential LLM calls, and a small local model on CPU-only hardware is
-both slow and weak — the worst combination for hypothesis quality.
-
-> **`:free` model tiers do not work here.** OpenRouter restricts ids ending in
-> `:free` to approved agentic harnesses; they reject direct API calls with
-> HTTP 403 even from a valid key. Use a paid id.
+For a local PostgreSQL container:
 
 ```bash
-# Check the provider before a long run — catches a zero balance in seconds
-# rather than forty minutes in:
-.venv/Scripts/python -c "from layer1 import llm; print(llm.get_llm().preflight())"
-
-# Full pipeline with a real model:
-L1_LLM_MODE=openrouter python examples/ofi_pipeline.py
+docker run --name trading-system-postgres --detach \
+  -e POSTGRES_USER=moonbot \
+  -e POSTGRES_PASSWORD=moonbot \
+  -e POSTGRES_DB=moonbot \
+  -p 5433:5432 postgres:16-alpine
 ```
 
-If hosted credit runs out, the local model remains available:
+Apply the SQL files in dependency order before running the full pipeline:
 
 ```bash
-L1_LLM_MODE=ollama L1_OLLAMA_MODEL=qwen2.5:3b-instruct python examples/ofi_pipeline.py
+python - <<'PY'
+from pathlib import Path
+from layer1.db import apply_schema
+
+for filename in (
+    "schema.sql",
+    "schema_evidence_ledger.sql",
+    "schema_experiment.sql",
+):
+    apply_schema((Path("db") / filename).read_text(encoding="utf-8"))
+    print(f"applied db/{filename}")
+PY
 ```
 
-### End-to-end without a model
+Start the current API:
+
+```bash
+uvicorn layer1.api:app --host 0.0.0.0 --port 8000
+```
+
+The API exposes interactive documentation at `/docs` when running locally. The current startup hook applies the base schema; the additive evidence-ledger and experiment schemas should be applied explicitly as above.
+
+### Run a deterministic Layer 1 example
 
 ```bash
 L1_LLM_MODE=deterministic python examples/ofi_pipeline.py
 ```
 
-Walks the whole pipeline: transcript → source → OFI mechanism → 5 hypotheses →
-formalized rules → hostile critique → experiment queue. Deterministic mode is
-never selected implicitly and stamps `model_used='deterministic/v1'`, so its
-artifacts are permanently identifiable as non-LLM-derived.
+On Windows PowerShell:
 
-## Endpoints
-
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/sources` | Ingest evidence (immutable) |
-| GET | `/sources` · `/sources/{id}` | Read sources |
-| POST | `/research/extract` | Extract mechanisms from a source |
-| GET | `/mechanisms` | List mechanisms |
-| POST | `/hypotheses/generate` | Generate falsifiable hypotheses |
-| GET | `/hypotheses` · `/hypotheses/{id}` | List / read hypotheses |
-| POST | `/hypotheses/{id}/formalize` | Produce the machine-readable YAML rule |
-| POST | `/hypotheses/{id}/critique` | Hostile review → queue or failure |
-| GET | `/experiments/queue` | **Layer 2 consumes this** |
-| GET | `/failures` | The negative-knowledge database |
-| GET | `/health` | Liveness |
-
-Order matters: **critique requires a formalized spec.** You cannot judge
-measurability or future-leakage in an informalized claim.
-
-## Data model
-
-| Table | Holds |
-|---|---|
-| `sources` | Immutable evidence + SHA-256 + evidentiary tier |
-| `research_notes` | Extracted mechanisms and candidate variables |
-| `hypotheses` | Falsifiable claims with lifecycle status |
-| `hypothesis_versions` | Frozen formalized YAML specs (content-addressed) |
-| `research_identity` | The full provenance tuple for every hypothesis |
-| `experiment_queue` | The Layer 1 / Layer 2 boundary |
-| `failures` | First-class negative knowledge |
-
-Schema enforces its own invariants via triggers: `sources` and
-`hypothesis_versions` are append-only, and `experiment_queue` identity columns
-freeze at enqueue so Layer 2 can only advance `status` — the record of *what was
-tested* cannot drift from *what was queued*.
-
-### The provenance contract
-
-Every queued hypothesis carries the tuple needed to reproduce it later:
-
-```
-research_id  hypothesis_id  source_ids  feature_set  rule_version
-data_version  parameter_space  creation_timestamp  model_used  prompt_version
+```powershell
+$env:L1_LLM_MODE = "deterministic"
+python examples/ofi_pipeline.py
 ```
 
-## Research domains
+Deterministic mode is for development and plumbing checks. Its outputs must not be interpreted as independent research findings. To use a hosted or OpenAI-compatible provider, configure the appropriate `L1_*` variables in `.env` and select the matching `L1_LLM_MODE`.
 
-Explicit universes, not an indicator buffet — so hypotheses are comparable and
-individually falsifiable.
+### Tests
 
-- **Microstructure** — OFI, microprice, order-book imbalance, depth, spread, trade imbalance, aggressive volume, queue dynamics
-- **Forced flows** — liquidations, open interest, funding basis, liquidation clusters, OI changes
-- **Relative value** — cross-market relationships, basis spreads, lead/lag dislocations
-- **Price/volume** — momentum, mean reversion, volatility, breakouts, volume regimes
-
-## Knowledge corpus
-
-`knowledge/` holds distilled research knowledge — mechanisms, methodology,
-failure modes, evaluation standards. It is structured knowledge the agents
-consume, **not** a RAG dump of raw documents, and never a set of trading
-instructions.
-
-- `knowledge/moondev/` — RBI methodology, agent architecture, controlled experiment design, historical corpus
-- `knowledge/research_integrity/` — the research-integrity checklist, reproducibility audit, knowledge leakage
-- `knowledge/frameworks/` — Qlib, FinRobot, TradingAgents, methodology references
-- `knowledge/methods/` — failure-mode taxonomy, hypothesis testing, contradiction resolution, replication, hypothesis schema
-
-The recurring rule across all of it: **source quality is not claim truth.** A
-prestigious repository is a primary source for its author's *methodology*, not
-evidence that any strategy it describes works.
-
-## Layout
-
-```
-db/schema.sql                  PostgreSQL DDL (idempotent, trigger-enforced)
-db/schema_evidence_ledger.sql  additive: claims, contradictions, audits, quality, generations
-layer1/config.py               settings
-layer1/contracts.py            Pydantic contracts — the cross-component interface
-layer1/contracts_ledger.py     ledger contracts (claims, temporal context)
-layer1/domains.py              research universes
-layer1/evidence.py             Evidence Ledger — typed claims, contradictions, point-in-time
-layer1/ids.py                  sequential identifiers + content-addressed research_id
-layer1/integrity.py            Research Integrity Checker — the pre-queue gate
-layer1/llm.py                  Ollama / OpenAI-compatible / deterministic providers
-layer1/quality.py              research-quality scoring + evolutionary lineage
-layer1/db.py                   psycopg3 access
-layer1/components/             collector → extractor → generator → formalizer → critic → queueing
-layer1/api.py                  FastAPI
-docs/LAYER2.md                 the Layer 2 consumption contract
-examples/ofi_pipeline.py       end-to-end walkthrough
-knowledge/                     distilled research knowledge (see above)
-tests/                         guard tests for the boundary and the schema
-```
-
-## Tests
+The suite includes database-backed integration tests. Configure PostgreSQL, apply all three schemas, then run:
 
 ```bash
-.venv/Scripts/python -m pytest tests/ -q
+python -m pytest -q
 ```
 
-The suite guards the claims that matter: that `expected_return` cannot be
-constructed, that the database triggers actually reject what they claim to, that
-Layer 2 can claim a queued job, and that formalized specs are idempotent.
+Tests that exercise the database require a running database and the configured `L1_DATABASE_URL`.
+
+## Repository map
+
+```text
+layer1/                    Research pipeline, contracts, integrity and evidence ledger
+layer2/                    Experiment persistence, adapter port, analyst and trace
+db/                        Ordered PostgreSQL schemas
+docs/                       Architecture, Layer 2 contract, HLD and LLD
+knowledge/                  Curated research and integrity methodology
+examples/                   Deterministic and end-to-end examples
+tests/                     Unit and database-backed integration tests
+```
+
+Key files:
+
+- `layer1/pipeline.py` — orchestrates the current research pipeline.
+- `layer1/contracts.py` — structured Layer 1 contracts.
+- `layer1/integrity.py` — pre-queue protocol validation.
+- `layer2/rbi_adapter.py` — current engine adapter interface.
+- `layer2/runner.py` — current run lifecycle and result persistence.
+- `layer2/analyst.py` — deterministic evaluation and negative-knowledge feedback.
+
+## Documentation
+
+- [Architecture overview](docs/ARCHITECTURE.md) — implemented research-loop behavior.
+- [Layer 2 contract](docs/LAYER2.md) — current queue and result contract.
+- [High-Level Design](docs/HLD.md) — target architecture and trust boundaries.
+- [Layer-by-layer plan](docs/LAYER_PLAN.md) — all 14 layers, end-to-end lifecycle, release waves, and acceptance bar.
+- [Low-Level Design](docs/LLD.md) — shared component contracts, state, gates, persistence, and failure handling.
+- [Layer-level feature specifications](docs/LLD_LAYERS.md) — detailed features and acceptance criteria for each of L1–L14.
+
+## Contributing
+
+Contributions should preserve the research-integrity boundary and clearly distinguish implemented behavior from planned design. For significant changes, open an issue or discussion before investing in a large implementation. Include focused tests, migration notes for schema changes, reproducibility details for any experiment behavior, and documentation updates.
+
+Do not include credentials, private datasets, vendor-licensed data, or generated research artifacts in pull requests. Never submit backtest metrics without the data and execution assumptions needed to reproduce them.
+
+## Security and responsible use
+
+Do not commit API keys, database passwords, broker credentials, or private datasets. Report security concerns through the repository's private vulnerability reporting channel if one is configured; otherwise contact the maintainers without disclosing details publicly.
+
+This project is experimental software for research and education. It is not financial advice, an offer to trade, or a guarantee of performance. Trading involves substantial risk. Do not connect it to a funded account or rely on its outputs for investment decisions.
+
+## License
+
+A license has not yet been added to this repository. Until maintainers publish a `LICENSE` file, no permission to use, modify, or redistribute this project should be inferred from its public availability. See the repository owner before contributing code under a proposed license.
