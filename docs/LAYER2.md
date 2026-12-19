@@ -763,10 +763,11 @@ answered, however good the backtest is.
 - **No strategy score.** No scalar, no ranking of hypotheses, no "8.5 out of 9,
   therefore queue". Quality dimensions are recorded individually and a single
   FAIL blocks; averaging them would let a strong mechanism buy a look-ahead.
-- **No signal, no position sizing, no execution.** `rule_spec` states a
-  measurable relationship and the conditions under which it should hold. What to
-  trade, at what size, with what stop, is Layer 2's problem, informed by Layer 2's
-  risk model.
+- **A hypothesis is not a strategy.** Layer 2 validates a separate, explicit
+  strategy contract with concrete instruments, timeframe, entry/exit expressions,
+  risk-budget sizing, loss/exposure limits, assumptions and invalidation rules.
+  Missing policy is rejected before a run; this schema does not choose a data
+  provider, supply a backtest engine, authorize live execution, or promise returns.
 - **No data access.** Layer 1 never fetches a price. It has no idea which
   datasets exist, which is why `data_version` arrives as a sentinel and why the
   universal is Layer 2's to state.

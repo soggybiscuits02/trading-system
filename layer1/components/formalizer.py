@@ -26,10 +26,11 @@ from ..config import get_settings
 from ..contracts import (
     Hypothesis,
     HypothesisBlock,
-    MarketBlock,
     RuleSpec,
     RuleSpecRecord,
     Signal,
+    StrategyContract,
+    expression_features,
 )
 from ..db import Jsonb, tx
 from ..domains import ALL_VARIABLES
@@ -53,6 +54,8 @@ ALLOWED_FUNCTIONS: tuple[str, ...] = (
     "sign",
     "std",
     "zscore",
+    "min",
+    "max",
 )
 
 #: Words that appear inside a condition but read nothing.  Without these a
@@ -65,36 +68,48 @@ _OPERATOR = re.compile(r"==|!=|<=|>=|[<>+\-*/%]")
 _KEY_NOISE = re.compile(r"[^0-9A-Za-z]+")
 
 FORMALIZER_SYSTEM_PROMPT = """\
-You are the Rule Formalizer of a quantitative research engine. You turn one
-falsifiable hypothesis into a machine-readable rule specification.
+You are the Strategy Specification author. Convert the supplied falsifiable
+hypothesis into a complete machine-readable contract that an execution adapter
+can consume without inferring missing policy. Return exactly the JSON shape
+below. Every field is mandatory. Never guess a vendor or data source.
 
-You produce exactly these fields:
-  name          a short snake_case identifier for the rule
-  asset_class   the instrument class the rule applies to
-  universe      the specific market or universe it applies to
-  features      the concrete, computable variable names the rule reads
-  condition     the signal condition, as an EXPRESSION a computer evaluates
-  horizon       the time horizon the condition is evaluated on
-  notes         optional short clarification of how to read the condition
-  null          the observation that would refute this rule
+The market block MUST identify asset_class, a concrete universe, one or more
+exact instrument identifiers, and timeframe (for example 1m or 4h). Do not use
+all, unspecified, or TBD. `features` lists every variable read by any
+condition. Conditions are executable expressions, not prose, and may use only
+these functions: {functions}. The allowed grammar is arithmetic, comparisons,
+and/or/not, numeric constants, feature names, and those functions.
 
-The condition is code, not prose. Write it as an expression over the names
-in `features`, for example:
-  sign(multi_level_ofi) == sign(microprice)
-  zscore(cross_venue_price_gap) < -2 and volume_zscore > 1.5
-Use only these functions: {functions}
-Do not write sentences, do not use placeholders, do not use English words
-as operands.
+The hypothesis block contains the original statement, its measurable signal
+condition and horizon, plus a falsifiable null. The strategy block contains:
+- execution.decision_clock (bar_close), order_type (market or limit), fill_policy
+  (next_bar_open, next_quote, or limit_touch), and max_decision_latency_ms.
+- entry.side: long, short, or long_short; entry.condition: exact expression.
+- exit.condition: exact expression and max_holding_bars: positive integer.
+- sizing.risk_budget_fraction: fraction of equity risked per trade; and
+  max_notional_leverage: hard exposure cap as a multiple of equity.
+- risk.max_strategy_drawdown_fraction and max_daily_loss_fraction: explicit
+  fractions of equity; stop_condition: executable expression.
+- assumptions: non-empty objects with unique snake_case key, statement, and
+  validation_method. State material execution/data assumptions explicitly.
+- invalidation_conditions: non-empty objects with executable condition,
+  action (suspend or invalidate), and reason.
 
-Forbidden, in every field. Output containing these is discarded:
-  * expected returns, profit targets, Sharpe targets, or any numeric target
-  * position sizing, entries, exits, stops, or any instruction about what
-    to trade, how much, or when
+Do not include expected return, target profit, target Sharpe, or any other
+profitability objective. Risk limits are controls, not desired returns. Use
+only concrete values supported by the hypothesis; if a necessary choice cannot
+be made, do not use a placeholder—return malformed output for review.
 
-Reply with JSON only -- no prose, no commentary, no code fences -- in
-exactly this shape:
-{{"name": "...", "asset_class": "...", "universe": "...", "features": ["..."],
-  "condition": "...", "horizon": "...", "notes": "...", "null": "..."}}
+Exact shape:
+{{"name":"...","market":{{"asset_class":"...","universe":"...","instruments":["..."],"timeframe":"..."}},
+"features":["..."],"hypothesis":{{"condition":"...","horizon":"...","notes":null,"null":"..."}},
+"strategy":{{"contract_version":"strategy/v1","execution":{{"decision_clock":"bar_close","order_type":"market","fill_policy":"next_bar_open","max_decision_latency_ms":250}},
+"entry":{{"side":"long_short","condition":"..."}},
+"exit":{{"condition":"...","max_holding_bars":12}},
+"sizing":{{"risk_budget_fraction":0.005,"max_notional_leverage":1.0}},
+"risk":{{"max_strategy_drawdown_fraction":0.1,"max_daily_loss_fraction":0.02,"stop_condition":"..."}},
+"assumptions":[{{"key":"...","statement":"...","validation_method":"..."}}],
+"invalidation_conditions":[{{"condition":"...","action":"suspend","reason":"..."}}]}}}}
 """
 
 
@@ -182,16 +197,52 @@ def _build_spec(payload: Any, hypothesis: Hypothesis, source_id: str) -> RuleSpe
     if not _looks_like_expression(condition):
         raise llm.LLMError(f"signal condition is prose, not an expression: {condition!r}")
 
+    strategy_raw = payload.get("strategy")
+    market_raw = payload.get("market")
+    if not isinstance(strategy_raw, dict):
+        raise llm.LLMError("formalizer omitted the complete strategy contract")
+    if not isinstance(market_raw, dict):
+        raise llm.LLMError("formalizer omitted the explicit market scope")
+
+    # Include every strategy expression in the declared feature set. The
+    # StrategyContract/RuleSpec validators then reject unsupported grammar,
+    # missing controls, placeholders and undeclared variables.
+    expression_texts = [condition]
+    for path in (
+        ("entry", "condition"),
+        ("exit", "condition"),
+        ("risk", "stop_condition"),
+    ):
+        block = strategy_raw.get(path[0])
+        expression_texts.append(_text(block.get(path[1])) if isinstance(block, dict) else "")
+    invalidations = strategy_raw.get("invalidation_conditions")
+    if isinstance(invalidations, list):
+        expression_texts.extend(
+            _text(item.get("condition")) for item in invalidations if isinstance(item, dict)
+        )
+
     try:
+        strategy = StrategyContract.model_validate(strategy_raw)
+        features = _feature_set(payload.get("features"), condition)
+        strategy_references = set().union(
+            *(
+                expression_features(expression)
+                for expression in expression_texts[1:]
+                if expression
+            )
+        )
+        missing_features = strategy_references - set(features)
+        if missing_features:
+            raise llm.LLMError(
+                "formalizer strategy expressions reference undeclared features: "
+                + ", ".join(sorted(missing_features))
+            )
         return RuleSpec(
             hypothesis_id=hypothesis.hypothesis_id,
             name=name.lower(),
             source=source_id,
-            market=MarketBlock(
-                asset_class=_text(payload.get("asset_class")) or "crypto",
-                universe=_text(payload.get("universe")) or "unspecified",
-            ),
-            features=_feature_set(payload.get("features"), condition),
+            market=market_raw,
+            features=features,
             hypothesis=HypothesisBlock(
                 statement=hypothesis.statement,
                 signal=Signal(
@@ -201,11 +252,12 @@ def _build_spec(payload: Any, hypothesis: Hypothesis, source_id: str) -> RuleSpe
                 ),
                 null=null,
             ),
+            strategy=strategy,
             expected_mechanism=hypothesis.expected_mechanism,
             status="formalized",
         )
     except ValidationError as exc:
-        raise llm.LLMError(f"formalizer produced an invalid rule spec: {exc}") from exc
+        raise llm.LLMError(f"formalizer produced an invalid strategy specification: {exc}") from exc
 
 
 def _record(row: dict[str, Any]) -> RuleSpecRecord:

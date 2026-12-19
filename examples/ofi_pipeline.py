@@ -111,9 +111,16 @@ def main() -> int:
         print("\nNOTE: deterministic mode -- artifacts will be stamped "
               "'deterministic/v1'.")
 
-    schema = Path(__file__).resolve().parents[1] / "db" / "schema.sql"
-    if schema.exists():
-        apply_schema(schema.read_text(encoding="utf-8"))
+    schema_root = Path(__file__).resolve().parents[1] / "db"
+    for name in (
+        "schema.sql",
+        "schema_evidence_ledger.sql",
+        "schema_market_data.sql",
+        "schema_literature.sql",
+    ):
+        schema = schema_root / name
+        if schema.exists():
+            apply_schema(schema.read_text(encoding="utf-8"))
 
     # -- Stage 1: source collector -----------------------------------------
     banner("Stage 1 -- Source Collector")

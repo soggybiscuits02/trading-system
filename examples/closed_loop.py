@@ -103,7 +103,13 @@ def main() -> int:
     print(f"llm mode : {settings.llm_mode} ({settings.llm_model_name})")
     print(f"backend  : stub  (is_real_engine=False -- numbers below are FABRICATED)")
 
-    for name in ("schema.sql", "schema_evidence_ledger.sql", "schema_experiment.sql"):
+    for name in (
+        "schema.sql",
+        "schema_evidence_ledger.sql",
+        "schema_market_data.sql",
+        "schema_literature.sql",
+        "schema_experiment.sql",
+    ):
         path = ROOT / "db" / name
         if path.exists():
             apply_schema(path.read_text(encoding="utf-8"))

@@ -480,8 +480,39 @@ def _good_spec() -> dict[str, Any]:
         "hypothesis_id": "H1",
         "name": "Dispersion_Reversal",
         "source": "order flow imbalance",
-        "market": {"asset_class": "crypto", "universe": "BTC/USDT perpetual"},
+        "market": {
+            "asset_class": "crypto",
+            "universe": "BTC/USDT perpetual",
+            "instruments": ["BTC/USDT:PERP"],
+            "timeframe": "4h",
+        },
         "features": ["cross_sectional_dispersion"],
+        "strategy": {
+            "execution": {
+                "decision_clock": "bar_close",
+                "order_type": "market",
+                "fill_policy": "next_bar_open",
+                "max_decision_latency_ms": 250,
+            },
+            "entry": {"side": "long_short", "condition": "cross_sectional_dispersion > 2"},
+            "exit": {"condition": "cross_sectional_dispersion < 1", "max_holding_bars": 4},
+            "sizing": {"risk_budget_fraction": 0.005, "max_notional_leverage": 1.0},
+            "risk": {
+                "max_strategy_drawdown_fraction": 0.1,
+                "max_daily_loss_fraction": 0.02,
+                "stop_condition": "cross_sectional_dispersion > 4",
+            },
+            "assumptions": [{
+                "key": "point_in_time",
+                "statement": "Features are available at decision time.",
+                "validation_method": "Verify feature timestamps against decision time.",
+            }],
+            "invalidation_conditions": [{
+                "condition": "cross_sectional_dispersion == 0",
+                "action": "suspend",
+                "reason": "No dispersion is present.",
+            }],
+        },
         "hypothesis": {
             "statement": "High dispersion predicts reversal",
             "signal": {"condition": "cross_sectional_dispersion > 2.0", "horizon": "4h"},

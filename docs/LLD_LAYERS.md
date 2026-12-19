@@ -17,6 +17,10 @@ For each run persist a canonical manifest containing all result-affecting values
 ### Feature groups
 
 - **Source intake:** manual/API/URL/file source registration; normalized metadata; content and acquisition hashes; source type; publication/acquisition times; rights and sensitivity; duplicate detection. Ingestors preserve raw source or licensed reference and never execute its content.
+- **Scheduled literature intake:** opt-in RSS/Atom polling for exact administrator-allowlisted HTTPS hosts; conditional ETag/Last-Modified requests, bounded response/entry sizes, deduplicated immutable source items, leases across replicas and exponential failure backoff. Feed text is untrusted evidence, never instructions.
+- **Discovery market-data intake:** import bounded, caller-supplied OHLCV CSV as immutable dataset versions; enforce timezone-aware timestamps, positive finite prices, OHLC consistency, nonnegative volume, duplicate rejection, provenance and content hashes. This is an offline research import, not a live feed or exchange connector.
+- **Anomaly discovery:** run a versioned deterministic rolling detector over imported bars; compare each observation only with prior observations, persist the detector configuration and bar lineage, and make repeated runs idempotent. An anomaly is a research lead, not a trading signal or evidence of profitability.
+- **Anomaly-to-hypothesis draft:** an authenticated, explicit request turns one stored anomaly into a provenance-rich low-tier source and runs the standard research pipeline. Task identity includes anomaly, prompt and generation config; retries return stored output or fail visibly. No experiment protocol is supplied, so the integrity gate must block queue admission.
 - **Evidence extraction:** return structured claims with `claim_type`, source span/section reference, source ID, extractor version, model/prompt version, and extraction timestamp. Distinguish source-authored claim, reported empirical result, and model inference.
 - **Mechanism synthesis:** build candidate causal paths and variables from cited claims; retain alternative/contradictory mechanisms rather than collapsing them into a consensus paragraph.
 - **Hypothesis generation:** produce falsifiable claim, null, expected observation, scope, causal rationale, candidate variables, invalidation condition, confounders, and requested evidence. Keep candidate status `draft` until deterministic schema checks pass.
@@ -30,12 +34,17 @@ For each run persist a canonical manifest containing all result-affecting values
 ### Acceptance criteria
 
 - Every nontrivial factual clause in a generated hypothesis links to evidence or is explicitly marked as an inference/assumption.
+- A CSV version cannot be overwritten by a different hash; malformed or duplicate bars reject the complete import without partial persistence.
+- Anomaly score at time `t` is invariant to changes in bars strictly after `t`; detector version and parameters are part of the persisted identity.
+- Anomaly-derived research tasks are idempotent per prompt/configuration, retain partial/failure status, and never queue without a separately supplied passing protocol.
+- Literature polling refuses non-HTTPS and non-allowlisted hosts, follows no redirects, caps decompressed response size, and safely rejects XML DTD/entity declarations.
+- Multiple poller replicas claim a due feed through a database lease; retries use bounded exponential backoff and conditional requests.
 - Same source snapshot and model/prompt/tool versions replay to the same stored input bundle; model response determinism is not presumed.
 - Duplicate detector links similar candidates but never deletes them or silently merges distinct claims.
 - Failure knowledge query results are auditable and do not become a hidden hard veto without policy.
 - Tests include prompt-injection text inside sources and prove it cannot invoke tools or change policy.
 
-**Current:** Layer 1 implements source intake, claim/mechanism/hypothesis pipeline foundations and negative knowledge. Continuous scheduler, full provenance UX and bounded information-gain planner are planned.
+**Current:** Layer 1 implements caller-supplied source intake, claim/mechanism/hypothesis pipeline foundations, negative knowledge, bounded OHLCV CSV imports, deterministic prior-window return/volume anomaly records, opt-in allowlisted RSS/Atom polling, and explicit idempotent anomaly-to-hypothesis draft tasks that cannot queue without a passing protocol. Live market-data feeds, full-text paper retrieval, autonomous source-analysis scheduling, data rights/quality catalog, point-in-time snapshots, full provenance UX and bounded information-gain planning remain unimplemented.
 
 ---
 
@@ -46,7 +55,7 @@ For each run persist a canonical manifest containing all result-affecting values
 ### Feature groups
 
 - **Contract type system:** define hypothesis-only measurement vs tradable strategy, supported expressions, units, timezone/calendar, instrument IDs, decision clock, signal and position semantics, and explicit unsupported features.
-- **Rule semantics:** declare features and lookbacks; entry/exit or observation conditions; horizon; sizing; gross/net exposure; leverage; order/execution references; cost references; risk limits; stopping/invalidation rules.
+- **Rule semantics:** `strategy/v1` declares concrete instrument IDs and timeframe; bar-close decision clock and fill policy; entry side/condition; exit condition and max holding bars; equity risk budget and notional leverage cap; daily/drawdown/stop controls; keyed assumptions and executable invalidation actions. Restricted AST expressions cannot access Python attributes, indexes, arbitrary functions, or undeclared feature names.
 - **Identity and versioning:** immutable `strategy_id + version + content_hash`, parent version and change rationale. Exact identical contract is idempotent; changed result-affecting field creates a new version.
 - **Lifecycle state machine:** enforce legal transitions and required evidence; preserve transitions separately from the current-state projection. `REJECTED`, `SUSPENDED`, `RETIRED`, and `INCONCLUSIVE` are not synonyms.
 - **Human review:** allow domain review at declared points and record an approval against exact version and evidence hashes.
@@ -62,7 +71,7 @@ Reject unknown fields, implicit units, unresolved symbol/feature/policy IDs, unr
 - Direct state writes that skip required transitions fail at the service and database boundary.
 - Historical versions cannot be edited; corrections append a new version.
 
-**Current:** `RuleSpec` and hypothesis versioning exist, but the full strategy contract and state machine are planned. Do not claim L2 complete based only on formalized YAML.
+**Current:** `strategy/v1` is embedded in the immutable `RuleSpec`, included in its content hash, and checked again by Layer 2 before a run row is opened. CI runs the typed contract tests and the full PostgreSQL suite. Lifecycle transitions, dedicated strategy-version history, external feature/cost references, engine capability conformance, human approval and a real backtest engine remain incomplete; do not claim L2 complete.
 
 ---
 
@@ -89,7 +98,7 @@ Emit `DatasetSnapshotManifest`, `DataQualityReport` and `DataAccessEvent`. The m
 - Gaps, duplicates, time-zone shifts, out-of-order inputs and corrected rows have fixtures and asserted behavior.
 - Storage engine snapshots (including ArcticDB if evaluated) are only accepted after these semantics pass.
 
-**Current:** no market data connector or dataset catalog exists.
+**Current:** L1 now has an immutable manifest for caller-supplied OHLCV imports, but there are no provider connectors, bitemporal revisions, point-in-time snapshots, dataset quality suite, or sealed access partitions. Those L3 requirements remain unimplemented.
 
 ---
 

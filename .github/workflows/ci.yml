@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }} / PostgreSQL 16
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: moonbot
+          POSTGRES_PASSWORD: moonbot
+          POSTGRES_DB: moonbot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U moonbot -d moonbot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      L1_DATABASE_URL: postgresql://moonbot:moonbot@localhost:5432/moonbot
+      L1_LLM_MODE: deterministic
+      L1_ADMIN_API_KEY: ci-test-only-not-a-secret
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install package and development tools
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
+      - name: Lint contract implementation and Layer 2 tests
+        run: |
+          ruff check --select E,F layer1/contracts.py layer1/components/formalizer.py
+          ruff check layer2/strategy_spec.py tests/test_strategy_spec.py
+      - name: Check Layer 2 contract formatting
+        run: ruff format --check layer2/strategy_spec.py tests/test_strategy_spec.py
+      - name: Compile Python sources
+        run: python -m compileall -q layer1 layer2 examples tests
+      - name: Run complete unit and PostgreSQL integration suite
+        run: python -m pytest -q

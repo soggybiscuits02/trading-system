@@ -81,6 +81,37 @@ def _fetch_job(cur, *, experiment_id: str | None = None, research_id: str | None
     return _job(row) if row else None
 
 
+def _assert_integrity_gate_passed(cur, hypothesis_id: str) -> None:
+    """Require the newest durable integrity audit to be a pass.
+
+    Check the latest audit across *all* statuses. Looking for any historical
+    pass would let a later incomplete/failing re-audit be bypassed. This is
+    deliberately a database read in the enqueue transaction, not an LLM
+    verdict or a caller-supplied boolean.
+    """
+    cur.execute(
+        """
+        SELECT status
+        FROM integrity_audits
+        WHERE hypothesis_id = %s
+        ORDER BY audited_at DESC, audit_id DESC
+        LIMIT 1
+        """,
+        (hypothesis_id,),
+    )
+    audit = cur.fetchone()
+    if audit is None:
+        raise QueueInvariantError(
+            f"hypothesis {hypothesis_id} has no integrity audit; "
+            "only a latest integrity PASS may be queued"
+        )
+    if audit["status"] != "pass":
+        raise QueueInvariantError(
+            f"hypothesis {hypothesis_id} has latest integrity status "
+            f"{audit['status']!r}; only a latest integrity PASS may be queued"
+        )
+
+
 def _assert_queueable(cur, hypothesis_id: str) -> str:
     """The central invariant: only PASSed hypotheses may reach Layer 2.
 
@@ -93,8 +124,9 @@ def _assert_queueable(cur, hypothesis_id: str) -> str:
          the status column was never advanced (a crash between the two writes,
          or a direct insert into `failures` by another tool).
 
-    There is no third path in: this function is the only way a row reaches
-    `experiment_queue`, so anything it refuses provably never reached Layer 2.
+    The database trigger enforces the same invariants for direct SQL inserts;
+    this application check exists to fail with a precise domain error before
+    reaching the database constraint.
     """
     cur.execute("SELECT status FROM hypotheses WHERE hypothesis_id = %s", (hypothesis_id,))
     row = cur.fetchone()
@@ -179,7 +211,7 @@ def enqueue(
     data_version: str | None = None,
     parameter_space: dict | None = None,
 ) -> ExperimentJob:
-    """Admit a critic-approved hypothesis to the Layer 2 queue.
+    """Admit a critic-approved, integrity-cleared hypothesis to Layer 2.
 
     Idempotent on `research_id`: the same provenance tuple enqueued twice
     returns the job that already exists rather than raising, because
@@ -205,6 +237,7 @@ def enqueue(
 
     with db.tx() as cur:
         _assert_queueable(cur, hypothesis_id)
+        _assert_integrity_gate_passed(cur, hypothesis_id)
         _assert_provenance_agrees(cur, hypothesis_id, version, research_id, rule)
 
         existing = _fetch_job(cur, research_id=research_id)

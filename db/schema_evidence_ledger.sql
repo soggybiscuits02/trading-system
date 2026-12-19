@@ -26,9 +26,9 @@
 --     output; a flat pipeline throws the weaker one away silently.
 --     claim_contradictions keeps the conflict and makes it queue work
 --     rather than noise.
---   * No gate between critique and enqueue. integrity_audits records
---     the protocol checklist verdict, and the integrity_gate_ready
---     view turns it into an enforceable precondition for hand-off.
+--   * Queue admission must require a latest integrity PASS. The
+--     integrity_gate_ready view exposes that decision, and a database
+--     trigger enforces it even for direct SQL writes.
 --   * A flat pile of hypotheses. research_generations records the
 --     evolutionary lineage of an idea, and hypothesis_quality scores
 --     the research itself.
@@ -368,6 +368,38 @@ JOIN LATERAL (
     ORDER BY ia.audited_at DESC, ia.audit_id DESC
     LIMIT 1
 ) a ON a.status = 'pass';
+
+-- The Python admission check gives callers a useful domain error. This
+-- database trigger is the authoritative backstop: no direct INSERT (including
+-- one from another service) can create a queue row unless the newest audit
+-- across all statuses is a pass. Keep the ordering identical to the view and
+-- get_latest_audit(); filtering to an older pass would fail open on re-audit.
+CREATE OR REPLACE FUNCTION experiment_queue_require_integrity_pass()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    latest_status integrity_status;
+BEGIN
+    SELECT ia.status
+      INTO latest_status
+      FROM integrity_audits ia
+     WHERE ia.hypothesis_id = NEW.hypothesis_id
+     ORDER BY ia.audited_at DESC, ia.audit_id DESC
+     LIMIT 1;
+
+    IF latest_status IS DISTINCT FROM 'pass'::integrity_status THEN
+        RAISE EXCEPTION
+            'hypothesis % cannot be queued: latest integrity audit is %, expected pass',
+            NEW.hypothesis_id, COALESCE(latest_status::text, 'missing')
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS experiment_queue_integrity_gate ON experiment_queue;
+CREATE TRIGGER experiment_queue_integrity_gate
+    BEFORE INSERT ON experiment_queue
+    FOR EACH ROW EXECUTE FUNCTION experiment_queue_require_integrity_pass();
 
 -- ---------------------------------------------------------------------
 -- 8. Profit-target guard on an already-deployed database

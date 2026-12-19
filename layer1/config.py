@@ -1,7 +1,8 @@
 """Layer 1 configuration.
 
-Boundary: this package (research engine) has no exchange credentials, no order
-plumbing, and no market-data feed.  Layer 2 owns all of that.
+Boundary: this package has no exchange credentials, order plumbing, or live
+market-data connection. Historical observations may be supplied as validated
+CSV for research discovery; live execution remains outside Layer 1.
 """
 
 from __future__ import annotations
@@ -69,6 +70,14 @@ class Settings(BaseSettings):
     prompt_version: str = DEFAULT_PROMPT_VERSION
     default_tier: int = 3
     hypotheses_per_mechanism: int = 5
+
+    # --- optional literature polling ----------------------------------
+    # Exact hostnames only; an empty allowlist disables outbound feed polling.
+    # Example: "export.arxiv.org,feeds.example.org"
+    literature_feed_allowlist: str = ""
+    literature_poll_interval_s: int = Field(default=15, ge=5, le=300)
+    literature_max_feeds_per_cycle: int = Field(default=4, ge=1, le=32)
+    admin_api_key: str = ""
 
     # --- pipeline-wide safety net -------------------------------------
     # Layer 1 refuses to write a rule that names a profitability target.

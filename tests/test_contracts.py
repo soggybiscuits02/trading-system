@@ -28,6 +28,7 @@ from layer1.contracts import (
     RuleSpec,
     Signal,
     SourceIn,
+    StrategyContract,
 )
 
 
@@ -48,14 +49,55 @@ def _hypothesis_block(null: str = "no forward drift conditional on imbalance") -
     )
 
 
+def _strategy(**overrides: object) -> StrategyContract:
+    payload: dict[str, object] = {
+        "execution": {
+            "decision_clock": "bar_close",
+            "order_type": "market",
+            "fill_policy": "next_bar_open",
+            "max_decision_latency_ms": 250,
+        },
+        "entry": {"side": "long_short", "condition": "signed_volume_imbalance_1m > 2.0"},
+        "exit": {"condition": "abs(microprice_deviation_bps) < 0.1", "max_holding_bars": 15},
+        "sizing": {"risk_budget_fraction": 0.005, "max_notional_leverage": 1.0},
+        "risk": {
+            "max_strategy_drawdown_fraction": 0.1,
+            "max_daily_loss_fraction": 0.02,
+            "stop_condition": "abs(microprice_deviation_bps) > 5.0",
+        },
+        "assumptions": [
+            {
+                "key": "bar_availability",
+                "statement": "Each feature is available at the decision timestamp.",
+                "validation_method": "Check point-in-time feature timestamps before each run.",
+            }
+        ],
+        "invalidation_conditions": [
+            {
+                "condition": "signed_volume_imbalance_1m == 0",
+                "action": "suspend",
+                "reason": "No measurable imbalance remains.",
+            }
+        ],
+    }
+    payload.update(overrides)
+    return StrategyContract.model_validate(payload)
+
+
 def _rule_spec(**overrides: object) -> RuleSpec:
     payload: dict[str, object] = {
         "hypothesis_id": "HYP_0001",
         "name": "OFI Microprice Agreement",
         "source": "Order flow imbalance and adverse selection",
-        "market": MarketBlock(asset_class="crypto", universe="BTC/USDT perpetual"),
+        "market": MarketBlock(
+            asset_class="crypto",
+            universe="BTC/USDT perpetual",
+            instruments=["BTC/USDT:PERP"],
+            timeframe="1m",
+        ),
         "features": ["signed_volume_imbalance_1m", "microprice_deviation_bps"],
         "hypothesis": _hypothesis_block(),
+        "strategy": _strategy(),
         "expected_mechanism": "Informed liquidity providers consume imbalance before it reverses",
     }
     payload.update(overrides)
@@ -128,7 +170,12 @@ def test_spec_hash_is_stable_under_key_ordering() -> None:
         ),
         hypothesis=_hypothesis_block(),
         features=["signed_volume_imbalance_1m", "microprice_deviation_bps"],
-        market=MarketBlock(asset_class="crypto", universe="BTC/USDT perpetual"),
+        market=MarketBlock(
+            asset_class="crypto",
+            universe="BTC/USDT perpetual",
+            instruments=["BTC/USDT:PERP"],
+            timeframe="1m",
+        ),
         source="Order flow imbalance and adverse selection",
         name="OFI Microprice Agreement",
         hypothesis_id="HYP_0001",
@@ -157,11 +204,25 @@ def test_spec_hash_changes_when_status_changes() -> None:
         pytest.param({"name": "OFI Microprice Divergence"}, id="name"),
         pytest.param({"source": "A different paper"}, id="source"),
         pytest.param(
-            {"market": MarketBlock(asset_class="equity", universe="ES futures")},
+            {
+                "market": MarketBlock(
+                    asset_class="equity",
+                    universe="ES futures",
+                    instruments=["ES:XCME"],
+                    timeframe="5m",
+                )
+            },
             id="market",
         ),
         pytest.param(
-            {"features": ["signed_volume_imbalance_5m"]}, id="features"
+            {
+                "features": [
+                    "signed_volume_imbalance_1m",
+                    "microprice_deviation_bps",
+                    "signed_volume_imbalance_5m",
+                ]
+            },
+            id="features",
         ),
         pytest.param(
             {"hypothesis": _hypothesis_block(null="no drift at all")}, id="hypothesis"

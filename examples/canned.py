@@ -176,6 +176,40 @@ HYPOTHESES: dict[str, Any] = {
     ]
 }
 
+def _strategy_contract(feature: str) -> dict[str, Any]:
+    """Concrete, deliberately conservative fixture contract for tests/examples."""
+    return {
+        "execution": {
+            "decision_clock": "bar_close",
+            "order_type": "market",
+            "fill_policy": "next_bar_open",
+            "max_decision_latency_ms": 250,
+        },
+        "entry": {"side": "long_short", "condition": f"{feature} > 0"},
+        "exit": {"condition": f"abs({feature}) < 0.1", "max_holding_bars": 12},
+        "sizing": {"risk_budget_fraction": 0.005, "max_notional_leverage": 1.0},
+        "risk": {
+            "max_strategy_drawdown_fraction": 0.1,
+            "max_daily_loss_fraction": 0.02,
+            "stop_condition": f"abs({feature}) > 10",
+        },
+        "assumptions": [
+            {
+                "key": "point_in_time_features",
+                "statement": "All declared features are available at decision time.",
+                "validation_method": "Compare feature timestamps against each decision timestamp.",
+            }
+        ],
+        "invalidation_conditions": [
+            {
+                "condition": f"{feature} == 0",
+                "action": "suspend",
+                "reason": "The signal feature has no measurable value.",
+            }
+        ],
+    }
+
+
 # --------------------------------------------------------------------------
 # Stage 4 -- rule formalization, keyed by hypothesis id.
 # Only the fields the formalizer asks the model for; the assembler supplies
@@ -184,7 +218,13 @@ HYPOTHESES: dict[str, Any] = {
 SPECS: dict[str, dict[str, Any]] = {
     "H0001": {
         "name": "MultiLevelOFI_Direction",
-        "market": {"asset_class": "crypto", "universe": "perpetual_futures"},
+        "market": {
+            "asset_class": "crypto",
+            "universe": "perpetual_futures",
+            "instruments": ["BTC/USDT:PERP", "ETH/USDT:PERP"],
+            "timeframe": "1m",
+        },
+        "strategy": _strategy_contract("multi_level_ofi"),
         "features": ["multi_level_ofi", "mid_price", "book_depth"],
         "statement": (
             "Normalized multi-level order flow imbalance predicts the sign of the next "
@@ -202,7 +242,13 @@ SPECS: dict[str, dict[str, Any]] = {
     },
     "H0002": {
         "name": "OFI_Microprice_Agreement",
-        "market": {"asset_class": "crypto", "universe": "perpetual_futures"},
+        "market": {
+            "asset_class": "crypto",
+            "universe": "perpetual_futures",
+            "instruments": ["BTC/USDT:PERP", "ETH/USDT:PERP"],
+            "timeframe": "1m",
+        },
+        "strategy": _strategy_contract("multi_level_ofi"),
         "features": ["multi_level_ofi", "microprice", "spread"],
         "statement": (
             "Agreement between order flow imbalance and microprice direction carries "
@@ -221,7 +267,13 @@ SPECS: dict[str, dict[str, Any]] = {
     },
     "H0003": {
         "name": "OFI_Delta_vs_Level",
-        "market": {"asset_class": "crypto", "universe": "perpetual_futures"},
+        "market": {
+            "asset_class": "crypto",
+            "universe": "perpetual_futures",
+            "instruments": ["BTC/USDT:PERP", "ETH/USDT:PERP"],
+            "timeframe": "1m",
+        },
+        "strategy": _strategy_contract("multi_level_ofi"),
         "features": ["multi_level_ofi", "delta_multi_level_ofi", "mid_price"],
         "statement": (
             "The first difference of order flow imbalance is more predictive than its "
@@ -240,7 +292,13 @@ SPECS: dict[str, dict[str, Any]] = {
     },
     "H0004": {
         "name": "OFI_Regime_Dependence",
-        "market": {"asset_class": "crypto", "universe": "perpetual_futures"},
+        "market": {
+            "asset_class": "crypto",
+            "universe": "perpetual_futures",
+            "instruments": ["BTC/USDT:PERP", "ETH/USDT:PERP"],
+            "timeframe": "1m",
+        },
+        "strategy": _strategy_contract("multi_level_ofi"),
         "features": [
             "multi_level_ofi",
             "short_term_volatility",
@@ -264,7 +322,13 @@ SPECS: dict[str, dict[str, Any]] = {
     },
     "H0005": {
         "name": "OFI_Exceeds_Costs",
-        "market": {"asset_class": "crypto", "universe": "perpetual_futures"},
+        "market": {
+            "asset_class": "crypto",
+            "universe": "perpetual_futures",
+            "instruments": ["BTC/USDT:PERP", "ETH/USDT:PERP"],
+            "timeframe": "1m",
+        },
+        "strategy": _strategy_contract("multi_level_ofi"),
         "features": ["multi_level_ofi", "spread", "book_depth", "realized_volatility"],
         "statement": (
             "The magnitude of price movement predicted by order flow imbalance exceeds "

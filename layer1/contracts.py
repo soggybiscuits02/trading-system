@@ -7,7 +7,9 @@ whole system's contract.
 
 from __future__ import annotations
 
+import ast
 import hashlib
+import math
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal
 
@@ -30,7 +32,7 @@ class SourceIn(BaseModel):
     title: str = Field(min_length=1, max_length=500)
     author: str | None = None
     url: str | None = None
-    content: str = Field(min_length=1)
+    content: str = Field(min_length=1, max_length=2_000_000)
     date: datetime | None = None
     tier: Tier | None = None
 
@@ -136,10 +138,199 @@ class HypothesisBlock(BaseModel):
 
 
 class MarketBlock(BaseModel):
+    """Explicit tradable scope; no Layer 2 defaults or inferred instruments."""
+
     model_config = ConfigDict(extra="forbid")
 
-    asset_class: str = "crypto"
-    universe: str = "unspecified"
+    asset_class: str = Field(min_length=1, max_length=80)
+    universe: str = Field(min_length=1, max_length=200)
+    instruments: list[str] = Field(min_length=1, max_length=100)
+    timeframe: str = Field(pattern=r"^[1-9][0-9]*(?:s|m|h|d|w)$")
+
+    @field_validator("instruments")
+    @classmethod
+    def _explicit_unique_instruments(cls, value: list[str]) -> list[str]:
+        cleaned = [item.strip() for item in value]
+        if any(
+            not item or item.casefold() in {"all", "*", "unspecified", "tbd"}
+            for item in cleaned
+        ):
+            raise ValueError("instruments must name concrete, non-placeholder instrument IDs")
+        if len({item.casefold() for item in cleaned}) != len(cleaned):
+            raise ValueError("instruments must be unique, ignoring case")
+        return cleaned
+
+
+_EXPRESSION_ARITY = {
+    "abs": (1, 1),
+    "clip": (3, 3),
+    "diff": (2, 2),
+    "lag": (2, 2),
+    "log": (1, 1),
+    "mean": (2, 2),
+    "rank": (1, 1),
+    "sign": (1, 1),
+    "std": (2, 2),
+    "zscore": (2, 2),
+    "min": (2, 20),
+    "max": (2, 20),
+}
+_EXPRESSION_FUNCTIONS = frozenset(_EXPRESSION_ARITY)
+_EXPRESSION_NODES = (
+    ast.Expression, ast.BoolOp, ast.And, ast.Or, ast.UnaryOp, ast.Not, ast.USub,
+    ast.UAdd, ast.BinOp, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.Pow,
+    ast.Compare, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Name,
+    ast.Load, ast.Call, ast.Constant,
+)
+
+
+def expression_features(expression: str) -> set[str]:
+    """Validate the side-effect-free expression subset and return its variables."""
+    try:
+        tree = ast.parse(expression, mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"invalid strategy expression: {exc.msg}") from exc
+    for node in ast.walk(tree):
+        if not isinstance(node, _EXPRESSION_NODES):
+            raise ValueError(f"unsupported expression syntax: {type(node).__name__}")
+        if isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name) or node.func.id not in _EXPRESSION_FUNCTIONS:
+                raise ValueError("strategy expression calls an unsupported function")
+            if node.keywords:
+                raise ValueError("strategy expression functions do not accept keyword arguments")
+            low, high = _EXPRESSION_ARITY[node.func.id]
+            if not low <= len(node.args) <= high:
+                raise ValueError(
+                    f"{node.func.id} expects {low}..{high} positional arguments"
+                )
+            if node.func.id in {"diff", "lag", "mean", "std", "zscore"}:
+                window = node.args[1]
+                if (
+                    not isinstance(window, ast.Constant)
+                    or isinstance(window.value, bool)
+                    or not isinstance(window.value, int)
+                    or window.value <= 0
+                ):
+                    raise ValueError(
+                        f"{node.func.id} window must be a positive integer number of bars"
+                    )
+        if isinstance(node, ast.Constant):
+            if not isinstance(node.value, (int, float, bool)):
+                raise ValueError("strategy expressions only support numeric and boolean constants")
+            if isinstance(node.value, float) and not math.isfinite(node.value):
+                raise ValueError("strategy expression constants must be finite")
+    if not isinstance(tree.body, (ast.Compare, ast.BoolOp)):
+        raise ValueError("strategy condition must contain a comparison or boolean expression")
+    return {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and node.id not in _EXPRESSION_FUNCTIONS
+    }
+
+
+class EntryRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    side: Literal["long", "short", "long_short"]
+    condition: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("condition")
+    @classmethod
+    def _safe_condition(cls, value: str) -> str:
+        expression_features(value)
+        return value
+
+
+class ExitRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    condition: str = Field(min_length=1, max_length=2000)
+    max_holding_bars: int = Field(gt=0, le=1_000_000)
+
+    @field_validator("condition")
+    @classmethod
+    def _safe_condition(cls, value: str) -> str:
+        expression_features(value)
+        return value
+
+
+class PositionSizing(BaseModel):
+    """Risk-budget sizing with explicit cap; fractions are of account equity."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    risk_budget_fraction: float = Field(gt=0, le=1)
+    max_notional_leverage: float = Field(gt=0, le=100)
+
+
+class RiskControls(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_strategy_drawdown_fraction: float = Field(gt=0, le=1)
+    max_daily_loss_fraction: float = Field(gt=0, le=1)
+    stop_condition: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("stop_condition")
+    @classmethod
+    def _safe_condition(cls, value: str) -> str:
+        expression_features(value)
+        return value
+
+
+class StrategyAssumption(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=80, pattern=r"^[a-z][a-z0-9_]*$")
+    statement: str = Field(min_length=1, max_length=1000)
+    validation_method: str = Field(min_length=1, max_length=1000)
+
+
+class InvalidationRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    condition: str = Field(min_length=1, max_length=2000)
+    action: Literal["suspend", "invalidate"]
+    reason: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("condition")
+    @classmethod
+    def _safe_condition(cls, value: str) -> str:
+        expression_features(value)
+        return value
+
+
+class ExecutionRules(BaseModel):
+    """When conditions become actionable and what constitutes an eligible fill."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision_clock: Literal["bar_close"]
+    order_type: Literal["market", "limit"]
+    fill_policy: Literal["next_bar_open", "next_quote", "limit_touch"]
+    max_decision_latency_ms: int = Field(ge=0, le=86_400_000)
+
+
+class StrategyContract(BaseModel):
+    """Complete Layer 2 execution contract; unspecified policy is invalid."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    contract_version: Literal["strategy/v1"] = "strategy/v1"
+    execution: ExecutionRules
+    entry: EntryRule
+    exit: ExitRule
+    sizing: PositionSizing
+    risk: RiskControls
+    assumptions: list[StrategyAssumption] = Field(min_length=1, max_length=50)
+    invalidation_conditions: list[InvalidationRule] = Field(min_length=1, max_length=50)
+
+    @field_validator("assumptions")
+    @classmethod
+    def _unique_assumptions(cls, value: list[StrategyAssumption]) -> list[StrategyAssumption]:
+        keys = [item.key.casefold() for item in value]
+        if len(set(keys)) != len(keys):
+            raise ValueError("assumption keys must be unique")
+        return value
 
 
 class RuleSpec(BaseModel):
@@ -157,6 +348,7 @@ class RuleSpec(BaseModel):
     market: MarketBlock
     features: list[str] = Field(min_length=1)
     hypothesis: HypothesisBlock
+    strategy: StrategyContract
     expected_mechanism: str
     status: str = "proposed"
 
@@ -167,6 +359,23 @@ class RuleSpec(BaseModel):
         if not cleaned:
             raise ValueError("name must contain at least one alphanumeric character")
         return cleaned
+
+    @model_validator(mode="after")
+    def _strategy_features_are_declared(self) -> RuleSpec:
+        declared = set(self.features)
+        conditions = [
+            self.strategy.entry.condition,
+            self.strategy.exit.condition,
+            self.strategy.risk.stop_condition,
+            *(rule.condition for rule in self.strategy.invalidation_conditions),
+        ]
+        referenced = set().union(*(expression_features(item) for item in conditions))
+        missing = referenced - declared
+        if missing:
+            raise ValueError(
+                "strategy expressions reference undeclared features: " + ", ".join(sorted(missing))
+            )
+        return self
 
     def spec_sha256(self) -> str:
         """Content hash used for versioning and research_id derivation."""
