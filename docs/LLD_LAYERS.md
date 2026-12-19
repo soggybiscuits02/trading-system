@@ -126,7 +126,7 @@ Emit `DatasetSnapshotManifest`, `DataQualityReport` and `DataAccessEvent`. The m
 - Test perturbing all input after decision timestamp leaves that timestamp's feature values invariant.
 - A missing feature or unknown version blocks a run; the system does not substitute a similarly named proxy.
 
-**Current:** Layer 1 records candidate feature names only; no production feature engine exists.
+**Current:** Layer 4 now provides a bounded, deterministic causal feature foundation over hash-verified L3 snapshots: strict versioned feature DAGs, lookback/warm-up metadata, backward-only OHLCV/lag/return/rolling operators, explicit validity and availability arrays, content-addressed artifacts, append-only PostgreSQL lineage registration, and future-perturbation tests. Cross-sectional joins, actions/adjustments, online execution, model/strategy research, feature drift, cross-platform numerical qualification, and production-scale throughput remain unimplemented. See `docs/L4_FEATURES.md`; this is not a backtest, profitability claim, or live trading system.
 
 ---
 
@@ -151,7 +151,7 @@ Emit `DatasetSnapshotManifest`, `DataQualityReport` and `DataAccessEvent`. The m
 - Replay of immutable manifest and seed yields identical event ledger and result hash, or records specific nondeterministic component/version.
 - `gross_return` and `net_return` have explicit denominators, horizon and currency; `net_return` cannot be fabricated from unspecified costs.
 
-**Current:** run/result schema, adapter port and stub exist; real backtest engine is absent. Stub values are always synthetic plumbing, never evidence.
+**Current:** a deterministic single-currency, market-order bar simulator now consumes pinned L3/L4 inputs and precomputed, provenance-linked target-weight decisions. It emits an event ledger, order transitions/fills, cash/equity marks and a costed buy-and-hold reference; fees, spread, slippage, fixed latency, participation, time-in-force, linear funding and explicit borrow rates are declared. It refuses ambiguous event clocks, multi-currency accounting and context-only corporate actions. This is not an exchange replay, market-impact model, complete portfolio accounting system, or evidence of realistic fills. Strategy execution remains outside the engine. See `docs/L5_L7_RESEARCH.md`.
 
 ---
 
@@ -176,7 +176,7 @@ Emit `DatasetSnapshotManifest`, `DataQualityReport` and `DataAccessEvent`. The m
 - Method is chosen before evaluation and cannot be swapped post hoc without creating a new analysis version.
 - Tests validate arithmetic against independent implementations and known simulated null/alternative fixtures.
 
-**Current:** partial analyst/evaluation code exists, but independent confirmation and anti-overfitting authority do not.
+**Current:** Layer 6 adds explicit walk-forward folds with fixed horizon purging/embargo, OOS return summaries, seeded IID/moving-block bootstrap intervals, Holm/BH correction, and CSCV PBO. A sealed holdout service, trial-denominator authority, adaptive-peek detection and full label-overlap governance remain absent; statistical utilities do not certify an edge. See `docs/L5_L7_RESEARCH.md`.
 
 ---
 
@@ -200,7 +200,7 @@ Emit `DatasetSnapshotManifest`, `DataQualityReport` and `DataAccessEvent`. The m
 - Changing scenario set invalidates prior bundle hash.
 - A pass cannot be determined by maximizing over scenarios; criteria are based on the declared policy and complete matrix.
 
-**Current:** not implemented.
+**Current:** Layer 7 adds content-addressed scenario matrices for cost/latency/signal-delay/data-gap shocks, caller-provided alternate datasets and parameter variants, explicit regime windows, threshold-gated aggregate statuses, and seeded block-resampled return-path projections. It does not auto-tune strategies, model trades end-to-end in Monte Carlo, enforce pre-registration, or guarantee comprehensive market stress coverage. See `docs/L5_L7_RESEARCH.md`.
 
 ---
 
