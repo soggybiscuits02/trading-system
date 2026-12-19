@@ -80,7 +80,7 @@ def test_anomaly_source_preserves_provenance_and_non_signal_boundary(dataset_ver
     assert "not a causal claim" in source.content
     assert "a trading signal, or evidence of profitability" in source.content
     assert f"Detector configuration SHA-256: {anomaly['config_sha256']}" in source.content
-    assert anomaly["z_score"].to_eng_string() in source.content
+    assert str(anomaly["z_score"]) in source.content
 
 
 def test_market_bars_reject_mutation_at_database_boundary(dataset_version):
