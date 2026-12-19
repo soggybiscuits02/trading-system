@@ -78,7 +78,7 @@ def test_anomaly_source_preserves_provenance_and_non_signal_boundary(dataset_ver
     assert source.tier == 5
     assert source.url.startswith(f"market-anomaly://{version}/")
     assert "not a causal claim" in source.content
-    assert "not a trading signal" in source.content
+    assert "a trading signal, or evidence of profitability" in source.content
     assert f"Detector configuration SHA-256: {anomaly['config_sha256']}" in source.content
     assert anomaly["z_score"].to_eng_string() in source.content
 

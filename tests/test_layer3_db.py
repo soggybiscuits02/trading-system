@@ -84,7 +84,7 @@ def test_l3_tables_reject_update_delete_and_truncate(series_id):
     statements = [
         ("UPDATE l3_series SET provider = provider WHERE series_id = %s", (identifier,)),
         ("DELETE FROM l3_series WHERE series_id = %s", (identifier,)),
-        ("TRUNCATE l3_series", ()),
+        ("TRUNCATE l3_observations", ()),
     ]
     for statement, params in statements:
         with pytest.raises(RestrictViolation, match="append-only"), db.tx() as cur:
