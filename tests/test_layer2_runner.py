@@ -24,10 +24,11 @@ import pytest
 
 from layer1 import db
 from layer1.components.queueing import PENDING_DATA_VERSION
+from layer1.integrity import audit
 from layer2 import runner
 from layer2.rbi_adapter import RunOutcome
 
-__all__ = ["Chain", "chain", "make_chain", "cleanup_chain"]
+__all__ = ["Chain", "chain", "cleanup_chain", "make_chain"]
 
 
 def _rid(kind: str) -> str:
@@ -69,11 +70,10 @@ def cleanup_chain(chain: Chain) -> None:
             "(SELECT run_id FROM experiment_runs WHERE experiment_id = %s)",
             (chain.experiment_id,),
         )
-        cur.execute(
-            "DELETE FROM experiment_runs WHERE experiment_id = %s", (chain.experiment_id,)
-        )
+        cur.execute("DELETE FROM experiment_runs WHERE experiment_id = %s", (chain.experiment_id,))
         cur.execute("DELETE FROM experiment_queue WHERE experiment_id = %s", (chain.experiment_id,))
         cur.execute("DELETE FROM research_identity WHERE research_id = %s", (chain.research_id,))
+        cur.execute("DELETE FROM integrity_audits WHERE hypothesis_id = %s", (chain.hypothesis_id,))
         cur.execute(
             "DELETE FROM hypothesis_versions WHERE hypothesis_id = %s", (chain.hypothesis_id,)
         )
@@ -111,16 +111,20 @@ def make_chain(data_version: str = "l2-test-dataset-v1") -> Chain:
                 "max_daily_loss_fraction": 0.02,
                 "stop_condition": "abs(signed_volume_imbalance_1m) > 10",
             },
-            "assumptions": [{
-                "key": "point_in_time",
-                "statement": "Features are available at decision time.",
-                "validation_method": "Verify feature timestamps against decision time.",
-            }],
-            "invalidation_conditions": [{
-                "condition": "signed_volume_imbalance_1m == 0",
-                "action": "suspend",
-                "reason": "No measurable imbalance is present.",
-            }],
+            "assumptions": [
+                {
+                    "key": "point_in_time",
+                    "statement": "Features are available at decision time.",
+                    "validation_method": "Verify feature timestamps against decision time.",
+                }
+            ],
+            "invalidation_conditions": [
+                {
+                    "condition": "signed_volume_imbalance_1m == 0",
+                    "action": "suspend",
+                    "reason": "No measurable imbalance is present.",
+                }
+            ],
         },
         "hypothesis": {
             "statement": "Persistent signed volume imbalance predicts drift",
@@ -190,6 +194,51 @@ def make_chain(data_version: str = "l2-test-dataset-v1") -> Chain:
             """,
             (chain.research_id, chain.hypothesis_id, [chain.source_id], chain.data_version),
         )
+    chain = Chain(**{**chain.__dict__, "version_id": version_id})
+    protocol = {
+        "temporal_protocol": {
+            "train": {"start": "2020-01-01", "end": "2021-12-31"},
+            "validation": {"start": "2022-01-01", "end": "2022-06-30"},
+            "test": {"start": "2022-07-01", "end": "2023-12-31"},
+            "horizon": "4 hours",
+            "split_type": "anchored",
+            "purge_embargo_hours": 4.0,
+        },
+        "universe": {
+            "assets": ["BTC/USDT", "ETH/USDT"],
+            "inclusion_rule": "listed continuously for the whole test window",
+            "survivorship_policy": "delisted_retained",
+        },
+        "execution": {
+            "signal_time": "close of bar k",
+            "execution_time": "open of bar k+1",
+            "price": "mid",
+            "latency_ms": 250.0,
+        },
+        "costs": {
+            "commission_bps": 4.0,
+            "spread_model": "quoted",
+            "slippage_model": "fixed_bps",
+            "slippage_bps": 1.0,
+            "funding": "applied",
+        },
+        "data": {
+            "provider": "test-fixture",
+            # The queue sentinel is an intentional Layer 1 handoff value; the
+            # audit fixture itself must still describe a concrete research set.
+            "dataset_version": (
+                "l2-test-dataset-v1"
+                if chain.data_version == PENDING_DATA_VERSION
+                else chain.data_version
+            ),
+        },
+    }
+    result = audit(chain.hypothesis_id, protocol=protocol)
+    if result.status != "pass":
+        raise AssertionError(
+            f"fixture protocol must pass the integrity gate: {result.blocking_reasons}"
+        )
+    with db.tx() as cur:
         cur.execute(
             """
             INSERT INTO experiment_queue
@@ -208,7 +257,7 @@ def make_chain(data_version: str = "l2-test-dataset-v1") -> Chain:
             ),
         )
         assert cur.fetchone()["status"] == "queued"
-    return Chain(**{**chain.__dict__, "version_id": version_id})
+    return chain
 
 
 @pytest.fixture
@@ -279,9 +328,7 @@ def test_unmapped_metric_is_preserved_with_a_note(chain):
             metrics={"net_return": 0.05, "my_custom_ratio": 1.25},
         ),
     )
-    stored = _row(
-        "SELECT extra_metrics FROM experiment_results WHERE run_id = %s", (run.run_id,)
-    )
+    stored = _row("SELECT extra_metrics FROM experiment_results WHERE run_id = %s", (run.run_id,))
     assert stored["extra_metrics"]["my_custom_ratio"] == pytest.approx(1.25)
     assert stored["extra_metrics"][runner.UNMAPPED_KEY] == ["my_custom_ratio"]
 
@@ -331,7 +378,10 @@ def test_cannot_complete_a_run_twice(chain):
 
 def test_cannot_complete_an_unknown_run():
     with pytest.raises(runner.RunStateError, match="unknown run"):
-        runner.complete_run("RUN_doesnotexist", RunOutcome(status="completed", outcome="supported", metrics={"net_return": 0.1}))
+        runner.complete_run(
+            "RUN_doesnotexist",
+            RunOutcome(status="completed", outcome="supported", metrics={"net_return": 0.1}),
+        )
 
 
 def test_completed_run_requires_net_return(chain):
@@ -348,7 +398,8 @@ def test_completed_run_cannot_claim_outcome_errored(chain):
     run = runner.start_run(chain.experiment_id)
     with pytest.raises(runner.RunStateError, match="errored"):
         runner.complete_run(
-            run.run_id, RunOutcome(status="completed", outcome="errored", metrics={"net_return": 0.1})
+            run.run_id,
+            RunOutcome(status="completed", outcome="errored", metrics={"net_return": 0.1}),
         )
 
 
@@ -453,12 +504,16 @@ def test_start_run_refuses_a_mixed_identity_job(chain):
     other = make_chain()
     try:
         with db.tx() as cur:
-            cur.execute("ALTER TABLE experiment_queue DISABLE TRIGGER experiment_queue_immutable_identity")
+            cur.execute(
+                "ALTER TABLE experiment_queue DISABLE TRIGGER experiment_queue_immutable_identity"
+            )
             cur.execute(
                 "UPDATE experiment_queue SET hypothesis_id = %s WHERE experiment_id = %s",
                 (other.hypothesis_id, chain.experiment_id),
             )
-            cur.execute("ALTER TABLE experiment_queue ENABLE TRIGGER experiment_queue_immutable_identity")
+            cur.execute(
+                "ALTER TABLE experiment_queue ENABLE TRIGGER experiment_queue_immutable_identity"
+            )
         with pytest.raises(runner.RunStateError, match="mixes identities"):
             runner.start_run(chain.experiment_id)
     finally:
@@ -485,7 +540,9 @@ def test_list_runs_filters_by_hypothesis(chain):
     assert runner.list_runs(hypothesis_id="H9999") == []
     # Scoped to this experiment: an unfiltered status read spans every run in
     # the database, including any a sibling writer has in flight.
-    assert [r.run_id for r in runner.list_runs(chain.experiment_id, status="completed")] == [run.run_id]
+    assert [r.run_id for r in runner.list_runs(chain.experiment_id, status="completed")] == [
+        run.run_id
+    ]
 
 
 def test_get_run_distinguishes_unmeasured_from_measured_zero(chain):
