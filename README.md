@@ -60,7 +60,7 @@ The target framework is decomposed into explicit layers so each capability has a
 |---|---|---|
 | **L1** | Continuous intelligence, evidence, mechanisms, hypothesis generation | Implemented foundation |
 | **L2** | Machine-readable strategy specification and lifecycle | Partial; formalization exists, full contract/lifecycle planned |
-| **L3** | Point-in-time data acquisition, snapshots, quality and lineage | Planned |
+| **L3** | Point-in-time data acquisition, snapshots, quality and lineage | Provider-neutral bitemporal ingest, PIT snapshots and quality-gate foundation; no vendor adapter selected |
 | **L4** | Versioned leakage-safe feature engineering | Planned |
 | **L5** | Event-driven backtesting and accounting | Partial persistence/interface only; engine absent |
 | **L6** | Statistical validation, selection-bias controls and confirmation | Planned |
@@ -125,6 +125,10 @@ The Layer 2 strategy contract rejects missing/placeholder instruments or timefra
 
 See [Layer 2 contract](docs/LAYER2.md) for the existing data and handoff contract. See [HLD](docs/HLD.md) and [LLD](docs/LLD.md) for the intended end state and proposed component behavior; planned features are labeled as planned rather than presented as existing functionality.
 
+### Layer 3 data foundation
+
+Layer 3 now accepts provider-neutral historical or live-pushed observation batches with explicit event and source-known timestamps, stores corrections append-only, and builds immutable point-in-time snapshots with coverage/duplicate/order/outlier/latency reports. Corporate-action and universe-membership histories are bitemporal; snapshots fail closed on missing membership and can reject unadjusted corporate-action periods. There is no selected or implemented market-data vendor, no automatic corporate-action adjustment engine, and no claim of complete survivorship/PIT correctness without trustworthy upstream histories. See [Layer 3 contract](docs/LAYER3.md).
+
 ## Getting started
 
 ### Requirements
@@ -172,6 +176,7 @@ for filename in (
     "schema_evidence_ledger.sql",
     "schema_market_data.sql",
     "schema_literature.sql",
+    "schema_layer3.sql",
     "schema_experiment.sql",
 ):
     apply_schema((Path("db") / filename).read_text(encoding="utf-8"))
@@ -185,7 +190,7 @@ Start the current API:
 uvicorn layer1.api:app --host 0.0.0.0 --port 8000
 ```
 
-The API exposes interactive documentation at `/docs` when running locally. API startup applies the core, evidence-ledger, market-data and literature schemas. Apply `schema_experiment.sql` explicitly as above before using Layer 2 experiment persistence. Market data is supplied as bounded OHLCV CSV, then scanned by a deterministic trailing-window detector; it does not connect to exchanges. All data and write/API-operation routes except `/health` and documentation require `X-Admin-Key` matching `L1_ADMIN_API_KEY`; when unset they fail closed. RSS/Atom polling is opt-in: configure exact hostnames in `L1_LITERATURE_FEED_ALLOWLIST`; redirects are disabled and the worker uses conditional requests and bounded backoff.
+The API exposes interactive documentation at `/docs` when running locally. API startup applies the core, evidence-ledger, market-data, literature and Layer 3 schemas. Apply `schema_experiment.sql` explicitly as above before using Layer 2 experiment persistence. Market data is supplied as bounded OHLCV CSV, then scanned by a deterministic trailing-window detector; it does not connect to exchanges. All data and write/API-operation routes except `/health` and documentation require `X-Admin-Key` matching `L1_ADMIN_API_KEY`; when unset they fail closed. RSS/Atom polling is opt-in: configure exact hostnames in `L1_LITERATURE_FEED_ALLOWLIST`; redirects are disabled and the worker uses conditional requests and bounded backoff.
 
 ### Run a deterministic Layer 1 example
 

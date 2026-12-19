@@ -21,8 +21,9 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import (
     APIRouter,
@@ -37,6 +38,22 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+
+from layer3.quality import (
+    BarObservation,
+    CorporateActionIn,
+    DataQualityInputError,
+    QualityPolicy,
+    UniverseMembershipIn,
+)
+from layer3.store import (
+    SeriesInput,
+    append_observations,
+    build_point_in_time_snapshot,
+    create_series,
+    record_corporate_action,
+    record_universe_membership,
+)
 
 from . import discovery, integrity, literature, llm, market_data
 from .components.critic import apply_verdict, critique
@@ -71,6 +88,7 @@ SCHEMA_PATH = Path(__file__).resolve().parents[1] / "db" / "schema.sql"
 EVIDENCE_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "db" / "schema_evidence_ledger.sql"
 MARKET_DATA_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "db" / "schema_market_data.sql"
 LITERATURE_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "db" / "schema_literature.sql"
+LAYER3_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "db" / "schema_layer3.sql"
 
 #: How far back to look for the failure row a FAIL verdict just wrote.  The
 #: verdict route does not receive that row, so the newest match is the only
@@ -120,6 +138,38 @@ class MarketDataImportRequest(BaseModel):
     detect_after_import: bool = True
     anomaly_window: int = Field(default=60, ge=5, le=10_000)
     anomaly_z_threshold: float = Field(default=4.5, ge=1, le=20)
+
+
+class L3SeriesRequest(BaseModel):
+    """Provider-neutral time-series metadata; source_uri is never fetched."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    series_id: str = Field(min_length=1, max_length=128)
+    provider: str = Field(min_length=1, max_length=128)
+    source_uri: str = Field(min_length=1, max_length=2048)
+    time_convention: Literal["bar_start", "bar_end", "event_time"]
+    adjustment_basis: Literal["raw", "split_adjusted", "total_return_adjusted", "unknown"]
+    schema_version: str = Field(min_length=1, max_length=64)
+
+
+class L3ObservationBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    observations: list[BarObservation] = Field(min_length=1, max_length=10_000)
+
+
+class L3SnapshotRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    series_id: str = Field(min_length=1, max_length=128)
+    range_start: datetime
+    range_end: datetime
+    as_of: datetime
+    timeframe_seconds: int = Field(ge=1, le=31_536_000)
+    instruments: list[str] | None = Field(default=None, min_length=1, max_length=1000)
+    universe_id: str | None = Field(default=None, min_length=1, max_length=256)
+    policy: QualityPolicy
 
 
 class LiteratureFeedRequest(BaseModel):
@@ -193,8 +243,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     The migrations are idempotent and ordered: the core schema creates the
     research and queue tables, the evidence migration installs the durable
     integrity gate, the market-data migration installs immutable dataset and
-    anomaly records, and the literature migration installs scheduled feed
-    state. Required additive migrations fail startup if missing;
+    anomaly records, the literature migration installs scheduled feed state,
+    and the Layer 3 migration installs bitemporal observation/snapshot storage.
+    Required additive migrations fail startup if missing;
     a service must not appear healthy while a feature's persistence contract is
     absent. The core schema may be provisioned out of band.
     """
@@ -211,6 +262,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         EVIDENCE_SCHEMA_PATH,
         MARKET_DATA_SCHEMA_PATH,
         LITERATURE_SCHEMA_PATH,
+        LAYER3_SCHEMA_PATH,
     ):
         if not required_schema.exists():
             raise RuntimeError(f"required Layer 1 schema is missing: {required_schema}")
@@ -567,6 +619,91 @@ async def post_anomaly_research_draft(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except discovery.AnomalyTaskError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/l3/series", summary="Register immutable provider-neutral L3 series metadata")
+async def post_l3_series(
+    body: L3SeriesRequest,
+    x_admin_key: Annotated[str | None, Header(alias="X-Admin-Key")] = None,
+) -> dict[str, Any]:
+    _require_admin_key(x_admin_key)
+    try:
+        return create_series(SeriesInput(**body.model_dump()))
+    except DataQualityInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/l3/series/{series_id}/observations", summary="Append bitemporal L3 observations")
+async def post_l3_observations(
+    series_id: str,
+    body: L3ObservationBatch,
+    x_admin_key: Annotated[str | None, Header(alias="X-Admin-Key")] = None,
+) -> dict[str, int]:
+    """Accept upstream history/live batches; no provider endpoint is fetched."""
+    _require_admin_key(x_admin_key)
+    try:
+        return append_observations(series_id, body.observations)
+    except DataQualityInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/l3/series/{series_id}/corporate-actions", summary="Append a versioned corporate action"
+)
+async def post_l3_corporate_action(
+    series_id: str,
+    body: CorporateActionIn,
+    x_admin_key: Annotated[str | None, Header(alias="X-Admin-Key")] = None,
+) -> dict[str, bool]:
+    _require_admin_key(x_admin_key)
+    try:
+        inserted = record_corporate_action(series_id, body)
+    except DataQualityInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"inserted": inserted}
+
+
+@router.post("/l3/universe-membership", summary="Append PIT universe-membership history")
+async def post_l3_universe_membership(
+    body: UniverseMembershipIn,
+    x_admin_key: Annotated[str | None, Header(alias="X-Admin-Key")] = None,
+) -> dict[str, bool]:
+    _require_admin_key(x_admin_key)
+    try:
+        inserted = record_universe_membership(body)
+    except DataQualityInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"inserted": inserted}
+
+
+@router.post("/l3/snapshots", summary="Build an immutable as-known snapshot and quality report")
+async def post_l3_snapshot(
+    body: L3SnapshotRequest,
+    x_admin_key: Annotated[str | None, Header(alias="X-Admin-Key")] = None,
+) -> dict[str, Any]:
+    _require_admin_key(x_admin_key)
+    try:
+        result = build_point_in_time_snapshot(
+            series_id=body.series_id,
+            range_start=body.range_start,
+            range_end=body.range_end,
+            as_of=body.as_of,
+            timeframe_seconds=body.timeframe_seconds,
+            policy=body.policy,
+            instruments=body.instruments,
+            universe_id=body.universe_id,
+        )
+    except DataQualityInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "snapshot_id": result.snapshot_id,
+        "series_id": result.series_id,
+        "as_of": result.as_of,
+        "observations": result.observations,
+        "content_sha256": result.content_sha256,
+        "quality": result.quality.model_dump(mode="json"),
+        "manifest": result.manifest,
+    }
 
 
 @router.get(

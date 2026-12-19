@@ -1,7 +1,7 @@
 [project]
 name = "moonbot-layer1"
 version = "1.0.0"
-description = "MoonBot Layer 1 - research engine. Extracts falsifiable hypotheses from research evidence and queues them for Layer 2 backtesting."
+description = "Research-grade trading system foundations for falsifiable hypothesis discovery, strategy contracts, and point-in-time data."
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
@@ -21,15 +21,16 @@ dev = [
 ]
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=68", "wheel>=0.45"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["layer1*"]
+include = ["layer1*", "layer2*", "layer3*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100

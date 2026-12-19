@@ -33,6 +33,7 @@ import pytest
 from pydantic import ValidationError
 
 from layer1 import db
+from layer1.integrity import audit
 from layer2 import analyst
 from layer2.analyst import (
     MIN_DISCRIMINATING_TRADES,
@@ -87,15 +88,9 @@ class Fixture:
             # Runs and everything hanging off them, for every run this fixture
             # made.  A teardown that forgets one leaks it into the next test
             # and into other files sharing this database.
-            cur.execute(
-                "DELETE FROM experiment_results WHERE run_id = ANY(%s)", (runs,)
-            )
-            cur.execute(
-                "DELETE FROM experiment_artifacts WHERE run_id = ANY(%s)", (runs,)
-            )
-            cur.execute(
-                "DELETE FROM analyst_verdicts WHERE run_id = ANY(%s)", (runs,)
-            )
+            cur.execute("DELETE FROM experiment_results WHERE run_id = ANY(%s)", (runs,))
+            cur.execute("DELETE FROM experiment_artifacts WHERE run_id = ANY(%s)", (runs,))
+            cur.execute("DELETE FROM analyst_verdicts WHERE run_id = ANY(%s)", (runs,))
             cur.execute(
                 "DELETE FROM experiment_trace WHERE parent_run_id = ANY(%s) "
                 "OR child_run_id = ANY(%s)",
@@ -106,9 +101,7 @@ class Fixture:
                 "DELETE FROM experiment_queue WHERE experiment_id = %s",
                 (self.experiment_id,),
             )
-            cur.execute(
-                "DELETE FROM research_identity WHERE research_id = %s", (self.research_id,)
-            )
+            cur.execute("DELETE FROM research_identity WHERE research_id = %s", (self.research_id,))
             cur.execute(
                 "DELETE FROM hypothesis_versions WHERE hypothesis_id = ANY(%s)",
                 (hypotheses,),
@@ -121,9 +114,7 @@ class Fixture:
                     (hid,),
                 )
                 cur.execute("DELETE FROM hypotheses WHERE hypothesis_id = %s", (hid,))
-            cur.execute(
-                "DELETE FROM research_notes WHERE mechanism_id = %s", (self.mechanism_id,)
-            )
+            cur.execute("DELETE FROM research_notes WHERE mechanism_id = %s", (self.mechanism_id,))
             cur.execute("DELETE FROM sources WHERE source_id = %s", (self.source_id,))
 
 
@@ -153,8 +144,7 @@ def _build_chain() -> Fixture:
             (
                 fx.mechanism_id,
                 fx.source_id,
-                "passive makers absorb aggressive flow and price relaxes once it is "
-                "absorbed",
+                "passive makers absorb aggressive flow and price relaxes once it is absorbed",
             ),
         )
         cur.execute(
@@ -165,8 +155,7 @@ def _build_chain() -> Fixture:
             (
                 fx.hypothesis_id,
                 fx.mechanism_id,
-                "passive makers absorb aggressive flow and price relaxes once it is "
-                "absorbed",
+                "passive makers absorb aggressive flow and price relaxes once it is absorbed",
             ),
         )
         cur.execute(
@@ -196,6 +185,44 @@ def _build_chain() -> Fixture:
                 "test-v1",
             ),
         )
+    protocol = {
+        "temporal_protocol": {
+            "train": {"start": "2020-01-01", "end": "2021-12-31"},
+            "validation": {"start": "2022-01-01", "end": "2022-06-30"},
+            "test": {"start": "2022-07-01", "end": "2023-12-31"},
+            "horizon": "4 hours",
+            "split_type": "anchored",
+            "purge_embargo_hours": 4.0,
+        },
+        "universe": {
+            "assets": ["BTC/USDT", "ETH/USDT"],
+            "inclusion_rule": "listed continuously for the whole test window",
+            "survivorship_policy": "delisted_retained",
+        },
+        "execution": {
+            "signal_time": "close of bar k",
+            "execution_time": "open of bar k+1",
+            "price": "mid",
+            "latency_ms": 250.0,
+        },
+        "costs": {
+            "commission_bps": 4.0,
+            "spread_model": "quoted",
+            "slippage_model": "fixed_bps",
+            "slippage_bps": 1.0,
+            "funding": "applied",
+        },
+        "data": {
+            "provider": "test-fixture",
+            "dataset_version": "binance-perp-1m-v1",
+        },
+    }
+    result = audit(fx.hypothesis_id, protocol=protocol)
+    if result.status != "pass":
+        raise AssertionError(
+            f"fixture protocol must pass the integrity gate: {result.blocking_reasons}"
+        )
+    with db.tx() as cur:
         cur.execute(
             "INSERT INTO experiment_queue (experiment_id, research_id, hypothesis_id, "
             "version_id, feature_set, rule_version, data_version) "
@@ -254,8 +281,7 @@ def _add_run(
             columns = ", ".join(result)
             placeholders = ", ".join(["%s"] * len(result))
             cur.execute(
-                f"INSERT INTO experiment_results (run_id, {columns}) "
-                f"VALUES (%s, {placeholders})",
+                f"INSERT INTO experiment_results (run_id, {columns}) VALUES (%s, {placeholders})",
                 (fx.run_id, *result.values()),
             )
     return fx
@@ -664,14 +690,13 @@ def test_database_check_refuses_an_unexplained_invalid_verdict(chain):
     """The model guard is not enough: the CHECK outlives every caller."""
     _add_run(chain, result=_LOSING, outcome="refuted")
 
-    with pytest.raises(psycopg.errors.CheckViolation):
-        with db.tx() as cur:
-            cur.execute(
-                "INSERT INTO analyst_verdicts (verdict_id, run_id, hypothesis_id, "
-                "kind, reasoning, test_valid, invalidity_reason) "
-                "VALUES (%s, %s, %s, 'inconclusive', 'no reason given', FALSE, NULL)",
-                (_rid("VER"), chain.run_id, chain.hypothesis_id),
-            )
+    with pytest.raises(psycopg.errors.CheckViolation), db.tx() as cur:
+        cur.execute(
+            "INSERT INTO analyst_verdicts (verdict_id, run_id, hypothesis_id, "
+            "kind, reasoning, test_valid, invalidity_reason) "
+            "VALUES (%s, %s, %s, 'inconclusive', 'no reason given', FALSE, NULL)",
+            (_rid("VER"), chain.run_id, chain.hypothesis_id),
+        )
 
 
 # ---------------------------------------------------------------------
@@ -699,6 +724,7 @@ def test_recorded_verdict_round_trips_and_filters_by_kind(chain):
         "refute"
     ]
     assert list_verdicts(hypothesis_id=chain.hypothesis_id, kind="support") == []
+
 
 def test_latest_verdict_returns_the_newest_judgement_on_a_hypothesis(chain):
     """A hypothesis can be judged more than once, and the newest must win."""
@@ -830,18 +856,14 @@ def test_next_generation_knowledge_lists_a_recorded_contradiction(chain):
         )
     try:
         knowledge = knowledge_for_next_generation()
-        mine = [
-            c for c in knowledge["contradictions"] if c["claim_a_id"] == claim_ids[0]
-        ]
+        mine = [c for c in knowledge["contradictions"] if c["claim_a_id"] == claim_ids[0]]
         assert len(mine) == 1
         assert mine[0]["possible_reasons"] == ["regime"]
         assert mine[0]["claim_a_statement"] == "imbalance reverts"
         assert mine[0]["resolution_status"] == "unresolved"
     finally:
         with db.tx() as cur:
-            cur.execute(
-                "DELETE FROM claim_contradictions WHERE claim_a = %s", (claim_ids[0],)
-            )
+            cur.execute("DELETE FROM claim_contradictions WHERE claim_a = %s", (claim_ids[0],))
             for cid in claim_ids:
                 cur.execute("DELETE FROM claims WHERE claim_id = %s", (cid,))
 
@@ -903,7 +925,6 @@ def test_link_run_requires_a_rationale(chain):
         link_run(chain.run_id, child, reason="revision", rationale="   ")
 
 
-
 def test_link_run_rejects_a_self_loop(chain):
     """A run that justifies itself is the opposite of a lineage."""
     _add_run(chain, result=_LOSING, outcome="refuted")
@@ -942,4 +963,3 @@ def test_link_run_rejects_an_unknown_reason(chain):
 
     with pytest.raises(TraceLinkError, match="unknown trace edge reason"):
         link_run(chain.run_id, child, reason="because", rationale="no")
-
