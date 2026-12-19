@@ -34,7 +34,7 @@ def _csv(closes: list[int]) -> str:
 
 @pytest.fixture
 def dataset_version():
-    for filename in ("schema.sql", "schema_evidence_ledger.sql", "schema_market_data.sql"):
+    for filename in ("schema.sql", "schema_evidence_ledger.sql", "schema_market_data.sql", "schema_layer3.sql"):
         db.apply_schema((ROOT / "db" / filename).read_text(encoding="utf-8"))
 
     version = f"market-test-{uuid.uuid4().hex}"

@@ -81,7 +81,11 @@ Reject unknown fields, implicit units, unresolved symbol/feature/policy IDs, unr
 
 ### Feature groups
 
-- **Connectors and canonicalization:** market bars, trades, quotes/order book, instrument metadata, corporate actions, funding, borrow and calendars through isolated source adapters. Preserve vendor raw identity and normalization version.
+- **Provider-neutral adapters (current seam):** `HistoricalMarketDataAdapter` and `LiveMarketDataAdapter` supply canonical observations through append-only APIs. No concrete vendor/feed is chosen. Series declare source identity, bar timestamp convention, schema version, and price-adjustment basis.
+- **Bitemporal observations (current):** preserve event time, source `known_at`, source revision/sequence and system `recorded_at`; revisions append under later known-at values. PIT snapshots choose the latest revision known by each bar's decision clock, not the latest value today.
+- **Timestamp, coverage and anomaly quality (current):** normalize offsets to UTC; require aligned ranges and explicit policy thresholds; report gaps, duplicate identities, input ordering, late-known data and robust return outliers without auto-dropping/interpolating.
+- **Corporate actions and membership (current foundation):** append effective/known-time corporate actions and valid/known-time universe membership. No implicit price adjustment; unadjusted action-affected series can fail policy. Universe snapshots require membership coverage at every expected bar time.
+- **Connectors and canonicalization (planned extension):** market trades, quotes/order book, metadata, funding, borrow and calendars through vendor-specific isolated source adapters. Preserve vendor raw identity and normalization version.
 - **Bitemporal/event-time fields:** record event/effective timestamp, first observed/published timestamp, ingestion/system timestamp, revision/correction time and source sequence. For any decision timestamp, query only information actually available then.
 - **Snapshot builder:** resolve a dataset request to exact partitions, schema, venue, instruments, timezone, requested range, correction watermark, feature inputs, rights and SHA-256 content manifest. `latest` aliases are resolved once before execution and never passed to a worker.
 - **Quality suite:** required instrument coverage, gap/duplicate counts, out-of-order events, stale input, timestamp precision/clock skew, invalid values, anomalous jumps, metadata changes, funding/corporate action coverage and source consistency.
@@ -98,7 +102,7 @@ Emit `DatasetSnapshotManifest`, `DataQualityReport` and `DataAccessEvent`. The m
 - Gaps, duplicates, time-zone shifts, out-of-order inputs and corrected rows have fixtures and asserted behavior.
 - Storage engine snapshots (including ArcticDB if evaluated) are only accepted after these semantics pass.
 
-**Current:** L1 now has an immutable manifest for caller-supplied OHLCV imports, but there are no provider connectors, bitemporal revisions, point-in-time snapshots, dataset quality suite, or sealed access partitions. Those L3 requirements remain unimplemented.
+**Current:** L1 retains the bounded CSV discovery importer; the new L3 package adds bitemporal provider-neutral ingestion, as-known snapshots, explicit policy-hashed quality reports, and corporate-action/universe histories. No concrete provider/live service is deployed, and automatic adjustments, licensing/data-access tiers, bitemporal snapshot conformance at scale, sealed partitions and completeness certification remain incomplete.
 
 ---
 

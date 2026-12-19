@@ -331,6 +331,7 @@ def _session() -> None:
         "schema_evidence_ledger.sql",
         "schema_market_data.sql",
         "schema_literature.sql",
+        "schema_layer3.sql",
         "schema_experiment.sql",
     ):
         apply_schema((root / "db" / name).read_text(encoding="utf-8"))

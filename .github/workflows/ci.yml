@@ -12,6 +12,7 @@ jobs:
   test:
     name: Python ${{ matrix.python-version }} / PostgreSQL 16
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -38,20 +39,72 @@ jobs:
       L1_ADMIN_API_KEY: ci-test-only-not-a-secret
 
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - name: Install package and development tools
         run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
+      - name: Build wheel and verify all layers are packaged
+        run: |
+          python -m pip wheel . --no-deps --wheel-dir "${RUNNER_TEMP}/wheels"
+          python - "${RUNNER_TEMP}/wheels" <<'PY'
+          from pathlib import Path
+          import sys
+          from zipfile import ZipFile
+
+          wheel, = Path(sys.argv[1]).glob("*.whl")
+          with ZipFile(wheel) as archive:
+              packaged = set(archive.namelist())
+          required = {"layer1/api.py", "layer2/strategy_spec.py", "layer3/store.py"}
+          missing = required - packaged
+          if missing:
+              raise SystemExit(f"wheel is missing package modules: {sorted(missing)}")
+          print(f"Verified packaged modules: {', '.join(sorted(required))}")
+          PY
       - name: Lint contract implementation and Layer 2 tests
         run: |
           ruff check --select E,F layer1/contracts.py layer1/components/formalizer.py
           ruff check layer2/strategy_spec.py tests/test_strategy_spec.py
-      - name: Check Layer 2 contract formatting
-        run: ruff format --check layer2/strategy_spec.py tests/test_strategy_spec.py
+          ruff check layer3 tests/test_layer3_quality.py tests/test_layer3_ingestion.py tests/test_layer3_store_unit.py tests/test_layer3_db.py layer1/api.py
+      - name: Check Layer 2 and Layer 3 formatting
+        run: |
+          ruff format --check layer2/strategy_spec.py tests/test_strategy_spec.py
+          ruff format --check layer3 tests/test_layer3_quality.py tests/test_layer3_ingestion.py tests/test_layer3_store_unit.py tests/test_layer3_db.py layer1/api.py
       - name: Compile Python sources
-        run: python -m compileall -q layer1 layer2 examples tests
+        run: python -m compileall -q layer1 layer2 layer3 examples tests
       - name: Run complete unit and PostgreSQL integration suite
-        run: python -m pytest -q
+        run: |
+          set +e
+          python -m pytest -q --junitxml="${RUNNER_TEMP}/pytest-results.xml"
+          pytest_status=$?
+          python - "${RUNNER_TEMP}/pytest-results.xml" <<'PY'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          report = sys.argv[1]
+          root = ET.parse(report).getroot()
+          failures = []
+          for case in root.iter("testcase"):
+              result = case.find("failure")
+              if result is None:
+                  result = case.find("error")
+              if result is None:
+                  continue
+              nodeid_parts = (case.get("file"), case.get("classname"), case.get("name"))
+              nodeid = "::".join(part for part in nodeid_parts if part)
+              message = " ".join((result.get("message") or (result.text or "")).split())[:800]
+              failures.append((nodeid, message))
+              file_name = case.get("file") or "tests"
+              file_name = file_name.replace("%", "%25").replace(",", "%2C").replace(":", "%3A")
+              detail = f"{nodeid}: {message}".replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error file={file_name},title=pytest failure::{detail}")
+
+          summary = ["## Pytest diagnostics", f"\n- Failing tests: **{len(failures)}**"]
+          summary.extend(f"- `{nodeid}` — {message}" for nodeid, message in failures)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+              stream.write("\n".join(summary) + "\n")
+          PY
+          exit "$pytest_status"

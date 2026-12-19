@@ -24,6 +24,7 @@ def configured_feed(monkeypatch):
         "schema_evidence_ledger.sql",
         "schema_market_data.sql",
         "schema_literature.sql",
+        "schema_layer3.sql",
     ):
         db.apply_schema((ROOT / "db" / filename).read_text(encoding="utf-8"))
     monkeypatch.setattr(
