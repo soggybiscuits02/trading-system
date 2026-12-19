@@ -74,6 +74,22 @@ jobs:
           ruff format --check layer3 tests/test_layer3_quality.py tests/test_layer3_ingestion.py tests/test_layer3_store_unit.py tests/test_layer3_db.py layer1/api.py
       - name: Compile Python sources
         run: python -m compileall -q layer1 layer2 layer3 examples tests
+      - name: Bootstrap clean PostgreSQL integration schema
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from layer1.db import apply_schema
+
+          for filename in (
+              "schema.sql",
+              "schema_evidence_ledger.sql",
+              "schema_market_data.sql",
+              "schema_literature.sql",
+              "schema_layer3.sql",
+              "schema_experiment.sql",
+          ):
+              apply_schema((Path("db") / filename).read_text(encoding="utf-8"))
+          PY
       - name: Run complete unit and PostgreSQL integration suite
         run: |
           set +e
