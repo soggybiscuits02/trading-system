@@ -57,7 +57,15 @@ jobs:
           wheel, = Path(sys.argv[1]).glob("*.whl")
           with ZipFile(wheel) as archive:
               packaged = set(archive.namelist())
-          required = {"layer1/api.py", "layer2/strategy_spec.py", "layer3/store.py"}
+          required = {
+              "layer1/api.py",
+              "layer2/strategy_spec.py",
+              "layer3/store.py",
+              "layer4/engine.py",
+              "layer5/engine.py",
+              "layer6/validation.py",
+              "layer7/robustness.py",
+          }
           missing = required - packaged
           if missing:
               raise SystemExit(f"wheel is missing package modules: {sorted(missing)}")
@@ -68,12 +76,16 @@ jobs:
           ruff check --select E,F layer1/contracts.py layer1/components/formalizer.py
           ruff check layer2/strategy_spec.py tests/test_strategy_spec.py
           ruff check layer3 tests/test_layer3_quality.py tests/test_layer3_ingestion.py tests/test_layer3_store_unit.py tests/test_layer3_db.py layer1/api.py
+          ruff check layer4 tests/test_layer4_features.py tests/test_layer4_registry_db.py
+          ruff check layer5 layer6 layer7 tests/test_layer5_simulation.py tests/test_layer6_validation.py tests/test_layer7_robustness.py
       - name: Check Layer 2 and Layer 3 formatting
         run: |
           ruff format --check layer2/strategy_spec.py tests/test_strategy_spec.py
           ruff format --check layer3 tests/test_layer3_quality.py tests/test_layer3_ingestion.py tests/test_layer3_store_unit.py tests/test_layer3_db.py layer1/api.py
+          ruff format --check layer4 tests/test_layer4_features.py tests/test_layer4_registry_db.py
+          ruff format --check layer5 layer6 layer7 tests/test_layer5_simulation.py tests/test_layer6_validation.py tests/test_layer7_robustness.py
       - name: Compile Python sources
-        run: python -m compileall -q layer1 layer2 layer3 examples tests
+        run: python -m compileall -q layer1 layer2 layer3 layer4 layer5 layer6 layer7 examples tests
       - name: Bootstrap clean PostgreSQL integration schema
         run: |
           python - <<'PY'
@@ -86,6 +98,7 @@ jobs:
               "schema_market_data.sql",
               "schema_literature.sql",
               "schema_layer3.sql",
+              "schema_layer4.sql",
               "schema_experiment.sql",
           ):
               apply_schema((Path("db") / filename).read_text(encoding="utf-8"))
