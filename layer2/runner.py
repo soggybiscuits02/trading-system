@@ -615,6 +615,14 @@ def start_run(
             )
 
         _assert_provenance_agrees(cur, job)
+        from .strategy_spec import StrategySpecificationError, validate_strategy_spec
+
+        try:
+            validate_strategy_spec(job.rule_spec)
+        except StrategySpecificationError as exc:
+            raise RunStateError(
+                f"experiment {experiment_id} has no executable Layer 2 strategy contract: {exc}"
+            ) from exc
         _require_backend_usable(cur, backend)
         pinned = _resolve_dataset_version(job, dataset_version)
 

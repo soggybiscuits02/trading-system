@@ -326,7 +326,13 @@ def _session() -> None:
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    for name in ("schema.sql", "schema_evidence_ledger.sql", "schema_experiment.sql"):
+    for name in (
+        "schema.sql",
+        "schema_evidence_ledger.sql",
+        "schema_market_data.sql",
+        "schema_literature.sql",
+        "schema_experiment.sql",
+    ):
         apply_schema((root / "db" / name).read_text(encoding="utf-8"))
     _install_canned_llm()
     try:

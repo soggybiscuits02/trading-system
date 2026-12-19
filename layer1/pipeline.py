@@ -94,6 +94,7 @@ class PipelineRun:
     audits: dict[str, str] = field(default_factory=dict)
     queued: list[ExperimentJob] = field(default_factory=list)
     rejected: list[str] = field(default_factory=list)
+    integrity_blocked: list[str] = field(default_factory=list)
     stopped_reason: str | None = None
     log: list[dict[str, Any]] = field(default_factory=list)
 
@@ -110,6 +111,7 @@ class PipelineRun:
             "hypotheses": len(self.hypothesis_ids),
             "queued": len(self.queued),
             "rejected": len(self.rejected),
+            "integrity_blocked": len(self.integrity_blocked),
             "stopped_reason": self.stopped_reason,
         }
 
@@ -318,7 +320,6 @@ def _process_hypothesis(
     run: PipelineRun,
     hypothesis_id: str,
     protocol: ProtocolSource,
-    require_integrity: bool,
 ) -> ExperimentJob | None:
     """Formalize -> critique -> integrity -> queue. Returns the job, or None.
 
@@ -339,12 +340,11 @@ def _process_hypothesis(
         return None
     _advance(run, Stage.CRITIQUE)
 
-    if require_integrity:
-        if not _stage_integrity(run, hypothesis_id, _resolve_protocol(protocol, hypothesis_id)):
-            run.rejected.append(hypothesis_id)
-            run.stage = Stage.HYPOTHESIS
-            return None
-        _advance(run, Stage.INTEGRITY)
+    if not _stage_integrity(run, hypothesis_id, _resolve_protocol(protocol, hypothesis_id)):
+        run.integrity_blocked.append(hypothesis_id)
+        run.stage = Stage.HYPOTHESIS
+        return None
+    _advance(run, Stage.INTEGRITY)
 
     job = critic.apply_verdict(verdict)
     if job is None:
@@ -384,11 +384,13 @@ def run_pipeline(
         protocols: per-hypothesis experimental protocol keyed by
             hypothesis_id. Layer 2 supplies these -- Layer 1 owns no datasets
             and cannot invent a split, a universe or a cost model. A
-            hypothesis with no entry is audited 'incomplete' and, with
-            `require_integrity` set, is not queued.
-        require_integrity: when True (default) a hypothesis must pass the
-            integrity gate before it can be queued.
+            hypothesis with no entry is audited 'incomplete' and is not queued.
+        require_integrity: retained for call compatibility; False is rejected.
+            Integrity admission cannot be disabled.
     """
+    if not require_integrity:
+        raise ValueError("the integrity gate is mandatory and cannot be disabled")
+
     run = PipelineRun(source=_stage_source(source_in))
     _record(run, Stage.SOURCE, source_id=run.source.source_id)
 
@@ -408,11 +410,11 @@ def run_pipeline(
                 run,
                 hypothesis_id,
                 protocols,
-                require_integrity,
             )
 
     run.stopped_reason = (
-        f"completed: {len(run.queued)} queued, {len(run.rejected)} rejected"
+        f"completed: {len(run.queued)} queued, {len(run.rejected)} critic-rejected, "
+        f"{len(run.integrity_blocked)} integrity-blocked"
     )
     return run
 
@@ -427,8 +429,12 @@ def run_from_mechanism(
     """Resume the pipeline from an existing mechanism.
 
     SOURCE and EVIDENCE are already satisfied for this lineage, and pretending
-    otherwise would re-charge the LLM for work already done.
+    otherwise would re-charge the LLM for work already done. The integrity gate
+    is mandatory; the compatibility flag cannot disable it.
     """
+    if not require_integrity:
+        raise ValueError("the integrity gate is mandatory and cannot be disabled")
+
     mechanism = extractor.get_mechanism(mechanism_id)
     if mechanism is None:
         raise ValueError(f"no mechanism with id {mechanism_id!r}")
@@ -446,11 +452,11 @@ def run_from_mechanism(
             run,
             hypothesis_id,
             protocols,
-            require_integrity,
         )
 
     run.stopped_reason = (
         f"resumed from {mechanism_id}: {len(run.queued)} queued, "
-        f"{len(run.rejected)} rejected"
+        f"{len(run.rejected)} critic-rejected, "
+        f"{len(run.integrity_blocked)} integrity-blocked"
     )
     return run

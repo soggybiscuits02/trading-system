@@ -12,9 +12,9 @@ This repository is an active research-engineering project, not a production trad
 
 | Area | Current state |
 |---|---|
-| **Layer 1: research intake and hypothesis formation** | Implemented research pipeline: source ingestion, evidence and mechanism extraction, hypothesis generation, formalization, critique, integrity checks, and experiment queueing. |
-| **Layer 2: experiment records and evaluation** | Partial implementation: queue/run persistence, typed result records, an engine adapter contract, a plumbing-only stub, and deterministic analyst logic. |
-| **Real backtesting and market data** | Not included. No production market-data adapter or real backtest engine is implemented here. |
+| **Layer 1: continuous intelligence and hypothesis formation** | Research pipeline plus bounded OHLCV CSV imports, deterministic anomaly detection, explicit anomaly-to-hypothesis research drafts, and opt-in allowlisted RSS/Atom intake; autonomous scheduling and live market feeds remain incomplete. |
+| **Layer 2: strategy specification, experiment records and evaluation** | Strict typed strategy contracts now require concrete instruments/timeframe, entry/exit, sizing/risk limits, assumptions and invalidation rules; queued specs are rejected before execution if incomplete. Lifecycle, real engine and data catalog remain partial or absent. |
+| **Market data and real backtesting** | Bounded caller-supplied OHLCV CSV imports support discovery; no live market-data connector, point-in-time snapshot service, or real backtest engine is implemented here. |
 | **Autonomous lifecycle, paper trading, and portfolio management** | Product direction; not yet implemented as an end-to-end system. |
 | **Live trading** | Out of scope for the current repository. No exchange execution or live-capital deployment is provided. |
 
@@ -115,11 +115,13 @@ Layer 1 converts research material into structured hypotheses and an experiment 
 - Negative-knowledge records and an experiment queue at the Layer 1 / Layer 2 boundary.
 - Configurable LLM providers, including deterministic mode for reproducible plumbing tests.
 
-Layer 1 does not consume market prices, submit orders, or decide what to trade.
+Layer 1 does not consume live market prices, submit orders, or decide what to trade. Offline CSV anomaly detections are discovery leads only; they are neither trading signals nor evidence of profitability. An authenticated request to `POST /market-data/anomalies/{anomaly_id}/research-draft` runs a durable, idempotent research-draft task through the standard pipeline. It intentionally supplies no experiment protocol, so the integrity gate blocks candidate admission to Layer 2. Unknown anomaly IDs return 404; conflicting or previously failed tasks return 409 for review rather than silently replaying model work.
 
 ### Partial Layer 2 foundation
 
 Layer 2 currently provides persistence and interface foundations: experiment/run records, typed metrics, an adapter contract, a stub that explicitly generates fabricated values for plumbing tests only, an analyst path, and an experiment trace. It does **not** provide the actual backtest engine, a validated dataset catalog, or operational paper trading. The adapter seam is not evidence that an engine is integrated.
+
+The Layer 2 strategy contract rejects missing/placeholder instruments or timeframes, invalid entry/exit expressions, absent position sizing or risk limits, and missing assumptions/invalidation rules. Conditions use a restricted expression grammar; all referenced names must be declared features. The contract deliberately has no expected-return or profit-target field. This is a specification and validation boundary, not an execution engine or proof the strategy is viable. See the [strategy contract](docs/STRATEGY_SPEC.md) for the schema and expression rules.
 
 See [Layer 2 contract](docs/LAYER2.md) for the existing data and handoff contract. See [HLD](docs/HLD.md) and [LLD](docs/LLD.md) for the intended end state and proposed component behavior; planned features are labeled as planned rather than presented as existing functionality.
 
@@ -146,7 +148,7 @@ python -m pip install -e ".[dev]"
 cp .env.example .env
 ```
 
-Set `L1_DATABASE_URL` and the provider settings in `.env`. Keep `.env` and all credentials out of version control. The example configuration defaults to the local PostgreSQL DSN documented in `.env.example`.
+Set `L1_DATABASE_URL`, provider settings, and a strong `L1_ADMIN_API_KEY` in `.env`. Keep `.env` and all credentials out of version control. The example configuration defaults to the local PostgreSQL DSN documented in `.env.example`.
 
 For a local PostgreSQL container:
 
@@ -168,6 +170,8 @@ from layer1.db import apply_schema
 for filename in (
     "schema.sql",
     "schema_evidence_ledger.sql",
+    "schema_market_data.sql",
+    "schema_literature.sql",
     "schema_experiment.sql",
 ):
     apply_schema((Path("db") / filename).read_text(encoding="utf-8"))
@@ -181,7 +185,7 @@ Start the current API:
 uvicorn layer1.api:app --host 0.0.0.0 --port 8000
 ```
 
-The API exposes interactive documentation at `/docs` when running locally. The current startup hook applies the base schema; the additive evidence-ledger and experiment schemas should be applied explicitly as above.
+The API exposes interactive documentation at `/docs` when running locally. API startup applies the core, evidence-ledger, market-data and literature schemas. Apply `schema_experiment.sql` explicitly as above before using Layer 2 experiment persistence. Market data is supplied as bounded OHLCV CSV, then scanned by a deterministic trailing-window detector; it does not connect to exchanges. All data and write/API-operation routes except `/health` and documentation require `X-Admin-Key` matching `L1_ADMIN_API_KEY`; when unset they fail closed. RSS/Atom polling is opt-in: configure exact hostnames in `L1_LITERATURE_FEED_ALLOWLIST`; redirects are disabled and the worker uses conditional requests and bounded backoff.
 
 ### Run a deterministic Layer 1 example
 

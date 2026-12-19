@@ -89,8 +89,39 @@ def make_chain(data_version: str = "l2-test-dataset-v1") -> Chain:
         "hypothesis_id": hypothesis_id,
         "name": "Runner_Spec",
         "source": "order flow imbalance",
-        "market": {"asset_class": "crypto", "universe": "BTC/USDT perpetual"},
+        "market": {
+            "asset_class": "crypto",
+            "universe": "BTC/USDT perpetual",
+            "instruments": ["BTC/USDT:PERP"],
+            "timeframe": "1m",
+        },
         "features": ["signed_volume_imbalance_1m"],
+        "strategy": {
+            "execution": {
+                "decision_clock": "bar_close",
+                "order_type": "market",
+                "fill_policy": "next_bar_open",
+                "max_decision_latency_ms": 250,
+            },
+            "entry": {"side": "long_short", "condition": "signed_volume_imbalance_1m > 2"},
+            "exit": {"condition": "abs(signed_volume_imbalance_1m) < 0.1", "max_holding_bars": 12},
+            "sizing": {"risk_budget_fraction": 0.005, "max_notional_leverage": 1.0},
+            "risk": {
+                "max_strategy_drawdown_fraction": 0.1,
+                "max_daily_loss_fraction": 0.02,
+                "stop_condition": "abs(signed_volume_imbalance_1m) > 10",
+            },
+            "assumptions": [{
+                "key": "point_in_time",
+                "statement": "Features are available at decision time.",
+                "validation_method": "Verify feature timestamps against decision time.",
+            }],
+            "invalidation_conditions": [{
+                "condition": "signed_volume_imbalance_1m == 0",
+                "action": "suspend",
+                "reason": "No measurable imbalance is present.",
+            }],
+        },
         "hypothesis": {
             "statement": "Persistent signed volume imbalance predicts drift",
             "signal": {"condition": "signed_volume_imbalance_1m > 2.0"},

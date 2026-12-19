@@ -32,6 +32,9 @@ from layer1 import db
 from layer1.contracts import RuleSpec
 
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "db" / "schema.sql"
+EVIDENCE_SCHEMA_PATH = (
+    Path(__file__).resolve().parents[1] / "db" / "schema_evidence_ledger.sql"
+)
 
 #: Columns Layer 2 must be able to read off a single hand-off row.
 LAYER2_VIEW_COLUMNS = (
@@ -86,6 +89,10 @@ class Chain:
         """
         with db.tx() as cur:
             cur.execute(
+                "DELETE FROM integrity_audits WHERE hypothesis_id = %s",
+                (self.hypothesis_id,),
+            )
+            cur.execute(
                 "DELETE FROM failures WHERE hypothesis_id = %s",
                 (self.hypothesis_id,),
             )
@@ -122,6 +129,9 @@ def chain() -> Chain:
     The teardown runs in the fixture's finally block, so a failing test
     still leaves the database clean.
     """
+    db.apply_schema(SCHEMA_PATH.read_text(encoding="utf-8"))
+    db.apply_schema(EVIDENCE_SCHEMA_PATH.read_text(encoding="utf-8"))
+
     chain = Chain(
         source_id=_rid("TST_SRC"),
         mechanism_id=_rid("TST_MCH"),
@@ -134,8 +144,39 @@ def chain() -> Chain:
         "hypothesis_id": chain.hypothesis_id,
         "name": "OFI_Microprice_Agreement",
         "source": "order flow imbalance",
-        "market": {"asset_class": "crypto", "universe": "BTC/USDT perpetual"},
+        "market": {
+            "asset_class": "crypto",
+            "universe": "BTC/USDT perpetual",
+            "instruments": ["BTC/USDT:PERP"],
+            "timeframe": "1m",
+        },
         "features": ["signed_volume_imbalance_1m"],
+        "strategy": {
+            "execution": {
+                "decision_clock": "bar_close",
+                "order_type": "market",
+                "fill_policy": "next_bar_open",
+                "max_decision_latency_ms": 250,
+            },
+            "entry": {"side": "long_short", "condition": "signed_volume_imbalance_1m > 2"},
+            "exit": {"condition": "abs(signed_volume_imbalance_1m) < 0.1", "max_holding_bars": 12},
+            "sizing": {"risk_budget_fraction": 0.005, "max_notional_leverage": 1.0},
+            "risk": {
+                "max_strategy_drawdown_fraction": 0.1,
+                "max_daily_loss_fraction": 0.02,
+                "stop_condition": "abs(signed_volume_imbalance_1m) > 10",
+            },
+            "assumptions": [{
+                "key": "point_in_time",
+                "statement": "Features are available at decision time.",
+                "validation_method": "Verify feature timestamps against decision time.",
+            }],
+            "invalidation_conditions": [{
+                "condition": "signed_volume_imbalance_1m == 0",
+                "action": "suspend",
+                "reason": "No measurable imbalance is present.",
+            }],
+        },
         "hypothesis": {
             "statement": "Persistent signed volume imbalance predicts drift",
             "signal": {"condition": "signed_volume_imbalance_1m > 2.0"},
@@ -216,6 +257,15 @@ def chain() -> Chain:
             )
             cur.execute(
                 """
+                INSERT INTO integrity_audits
+                    (audit_id, hypothesis_id, status, checklist_results,
+                     missing_protocol_fields, blocking_reasons)
+                VALUES (%s, %s, 'pass', '{}'::jsonb, ARRAY[]::text[], ARRAY[]::text[])
+                """,
+                (_rid("TST_AUDIT"), chain.hypothesis_id),
+            )
+            cur.execute(
+                """
                 INSERT INTO experiment_queue
                     (experiment_id, research_id, hypothesis_id, version_id,
                      feature_set, rule_version, data_version)
@@ -240,6 +290,32 @@ def chain() -> Chain:
 # ---------------------------------------------------------------------
 # 1. The schema applies idempotently
 # ---------------------------------------------------------------------
+
+
+def test_direct_queue_insert_requires_latest_integrity_pass() -> None:
+    """The database blocks inserts that bypass queueing.enqueue()."""
+    db.apply_schema(SCHEMA_PATH.read_text(encoding="utf-8"))
+    db.apply_schema(EVIDENCE_SCHEMA_PATH.read_text(encoding="utf-8"))
+
+    with pytest.raises(psycopg.Error, match="cannot be queued"):
+        with db.tx() as cur:
+            cur.execute(
+                """
+                INSERT INTO experiment_queue (
+                    experiment_id, research_id, hypothesis_id, version_id,
+                    feature_set, rule_version, data_version
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    _rid("TST_EXP"),
+                    _rid("TST_RESEARCH"),
+                    _rid("TST_HYP"),
+                    1,
+                    ["close"],
+                    "rule-v1",
+                    "dataset-v1",
+                ),
+            )
 
 
 def test_schema_applies_twice_without_error() -> None:
